@@ -1,6 +1,6 @@
 // Fixed letter templates. The AI only extracts facts; every legal sentence
 // here is written and checked by hand, never generated.
-import type { CaseData, Receipt } from "./types";
+import type { CaseData, Receipt, Progress, LogEntry, StepKey } from "./types";
 
 export type Lang = "en" | "hi";
 export type Doc = { title: string; body: string };
@@ -103,9 +103,11 @@ ${v(c.bank_name)}, ${v(c.branch)} शाखा, ${v(c.city)}
 मेरे उपरोक्त खाते पर रोक लगा दी गई है। मेरी जानकारी के अनुसार, यह ${fmtDate(c.payment_date, "hi")} को मिली ${inr(c.disputed_amount)} की UPI पेमेंट से जुड़ा है, जो मेरी दुकान पर ${item(c, "hi")} की सामान्य बिक्री के बदले मिली थी। मुझे इस बात की कोई जानकारी नहीं थी कि यह पैसा किसी धोखाधड़ी से जुड़ा हो सकता है।${callLine(c, "hi")}
 
 आपसे निवेदन है कि:
-1. मुझे लिखित में इस रोक की जानकारी दें: NCRP शिकायत / एक्नॉलेजमेंट नंबर, किस साइबर सेल या थाने ने रोक लगवाई, जाँच अधिकारी का संपर्क, और रोकी गई सटीक रकम।
+1. मुझे पुलिस / साइबर सेल के उस पत्र (requisition) की कॉपी दें जिसके आधार पर रोक लगी है, और लिखित में बताएँ: NCRP शिकायत / एक्नॉलेजमेंट नंबर, किस साइबर सेल या थाने ने रोक लगवाई, जाँच अधिकारी का संपर्क, और उस पत्र में लिखी विवादित रकम।
 2. मेरी ओर से नेशनल साइबर क्राइम रिपोर्टिंग पोर्टल के शिकायत निवारण मॉड्यूल (GRM) पर शिकायत दर्ज करें और मुझे शिकायत ID दें।
 3. रोक को केवल विवादित रकम ${inr(c.disputed_amount)} तक (लियन) सीमित करें और बाकी खाता चलाने दें, क्योंकि मेरा व्यापार, सप्लायरों का भुगतान और घर का खर्च इसी खाते पर निर्भर है।${c.balance_stuck ? `\n   (अभी खाते में कुल ${inr(c.balance_stuck)} रुके हुए हैं।)` : ""}
+
+${rulingPara(c, "hi")}
 
 मैं लेन-देन और अपने व्यापार के प्रमाण संलग्न कर रहा/रही हूँ और हर जाँच में पूरा सहयोग करने को तैयार हूँ।
 
@@ -136,9 +138,11 @@ Sir/Madam,
 My above account has been debit-frozen. As far as I know, this relates to a UPI payment of ${inr(c.disputed_amount)} received on ${fmtDate(c.payment_date, "en")} for the sale of ${v(c.item_sold)} at my shop in the ordinary course of business. I had no knowledge that this money might be linked to any fraud.${callLine(c, "en")}
 
 I request you to kindly:
-1. Give me in writing the details of the hold: the NCRP complaint / acknowledgement number, the cyber cell or police station that requested it, the investigating officer's contact details, and the exact amount under hold.
+1. Give me a copy of the police / cyber cell requisition on which the hold was placed, and tell me in writing: the NCRP complaint / acknowledgement number, the cyber cell or police station that requested it, the investigating officer's contact details, and the disputed amount named in that requisition.
 2. Register a grievance on my behalf on the Grievance Redressal Module of the National Cybercrime Reporting Portal, and share the grievance ID with me.
 3. Restrict the hold to a lien on the disputed amount of ${inr(c.disputed_amount)} and allow me to operate the rest of the account, as my business, supplier payments and household expenses depend on it.${c.balance_stuck ? `\n   (A total of ${inr(c.balance_stuck)} is currently blocked.)` : ""}
+
+${rulingPara(c, "en")}
 
 I enclose proof of the transaction and of my business, and I am ready to co-operate fully with any enquiry.
 
@@ -284,4 +288,122 @@ export function readBack(c: CaseData) {
     "क्या यह सही है? सही है तो 'हाँ' बोलें, नहीं तो सुधार बोलें।",
   ];
   return parts.filter(Boolean).join(" ");
+}
+
+
+/** A follow-up when there is no reply. Quotes the date of the first request; asks the same things again. */
+export function followUpLetter(c: CaseData, step: StepKey, firstSent: string | null, lang: Lang): Doc {
+  const hi = lang === "hi";
+  const toBank = step !== "cellLetter";
+  const to = toBank
+    ? hi
+      ? `सेवा में,\nशाखा प्रबंधक / शिकायत निवारण अधिकारी,\n${v(c.bank_name)}, ${v(c.branch)} शाखा, ${v(c.city)}`
+      : `To,\nThe Branch Manager / Grievance Redressal Officer,\n${v(c.bank_name)}, ${v(c.branch)} Branch, ${v(c.city)}`
+    : hi
+      ? `सेवा में,\nजाँच अधिकारी / पुलिस अधीक्षक (साइबर सेल),\n${c.cyber_cell ?? BLANK}${c.officer_contact ? `\nध्यान दें: ${c.officer_contact}` : ""}`
+      : `To,\nThe Investigating Officer / Superintendent of Police (Cyber Cell),\n${c.cyber_cell ?? BLANK}${c.officer_contact ? `\nAttention: ${c.officer_contact}` : ""}`;
+  const first = fmtDate(firstSent, lang);
+  const ask = toBank
+    ? hi
+      ? `कृपया (1) पुलिस / साइबर सेल के पत्र (requisition) की कॉपी और उसमें लिखी विवादित रकम बताएँ, और (2) रोक को केवल उस रकम (${inr(c.disputed_amount)}) तक सीमित करें ताकि मैं बाकी खाता चला सकूँ।`
+      : `I again request you to (1) give me a copy of the police / cyber cell requisition and the disputed amount named in it, and (2) restrict the hold to that amount (${inr(c.disputed_amount)}) so that I can operate the rest of my account.`
+    : hi
+      ? `कृपया रोक को केवल विवादित रकम ${inr(c.disputed_amount)} पर लियन तक सीमित करने का निर्देश बैंक को दें, या बैंक को अनापत्ति प्रमाण पत्र (NOC) जारी करें। कोई और दस्तावेज़ चाहिए तो बताएँ।`
+      : `I request you to direct the bank to restrict the hold to a lien on the disputed amount of ${inr(c.disputed_amount)}, or to issue a No Objection Certificate to the bank. Please tell me if any further document is required.`;
+  const body = hi
+    ? `${to}
+
+दिनांक: ${today("hi")}
+
+विषय: अनुस्मारक (रिमाइंडर): ${first} को दिए गए मेरे आवेदन पर कोई जवाब नहीं मिला${c.complaint_number ? `\nसंदर्भ: NCRP शिकायत नंबर ${c.complaint_number}` : ""}
+
+महोदय/महोदया,
+
+मैंने ${first} को ${toBank ? "आपकी शाखा में" : "आपके कार्यालय को"} लिखित आवेदन दिया था, जो ${fmtDate(c.payment_date, "hi")} को ${v(c.item_sold)} की बिक्री के बदले मिली ${inr(c.disputed_amount)} की UPI पेमेंट के कारण मेरे खाते पर लगी रोक के बारे में था। आज तक मुझे कोई जवाब नहीं मिला है।${c.balance_stuck ? ` मेरे खाते में ${inr(c.balance_stuck)} रुके हुए हैं, जिससे मेरा व्यापार और घर का खर्च रुका हुआ है।` : ""}
+
+${ask}
+
+मेरे पहले आवेदन की कॉपी और सबूत साथ में लगे हैं।
+
+भवदीय,
+${v(c.shopkeeper_name)}
+${v(c.shop_name)}, ${v(c.city)}
+मोबाइल: ${BLANK}`
+    : `${to}
+
+Date: ${today("en")}
+
+Subject: Reminder: no reply to my written request dated ${first}${c.complaint_number ? `\nReference: NCRP complaint no. ${c.complaint_number}` : ""}
+
+Sir/Madam,
+
+On ${first} I gave ${toBank ? "your branch" : "your office"} a written request about the hold on my account, which relates to a UPI payment of ${inr(c.disputed_amount)} received on ${fmtDate(c.payment_date, "en")} for the sale of ${v(c.item_sold)}. I have not received any reply so far.${c.balance_stuck ? ` ${inr(c.balance_stuck)} is blocked in my account, which has stopped my business and household payments.` : ""}
+
+${ask}
+
+A copy of my earlier request and the supporting proof are enclosed.
+
+Yours faithfully,
+${v(c.shopkeeper_name)}
+${v(c.shop_name)}, ${v(c.city)}
+Mobile: ${BLANK}`;
+  return { title: hi ? "फ़ॉलो-अप पत्र" : "Follow-up letter", body };
+}
+
+const STEP_NAMES: Record<StepKey, [string, string]> = {
+  requisition: ["पुलिस का पत्र और रकम पूछी", "Asked for the police requisition and amount"],
+  bankLetter: ["बैंक को लिखित आवेदन", "Written request to the bank"],
+  grievance: ["बैंक से शिकायत ID", "Grievance ID from the bank"],
+  cellLetter: ["साइबर सेल को पत्र", "Letter to the cyber cell"],
+  noc: ["साइबर सेल की मंज़ूरी / सिर्फ़ विवादित रकम पर रोक", "Cyber cell cleared it / hold limited to the disputed amount"],
+  released: ["बाकी खाता चालू (लिखित पुष्टि)", "Rest of the account released (confirmed in writing)"],
+};
+
+/** One dated file a lawyer, legal-aid clinic or senior officer can read in five minutes. */
+export function caseFile(c: CaseData, p: Progress, log: LogEntry[], receipts: Receipt[], lang: Lang): Doc {
+  const hi = lang === "hi";
+  const events: [string, string][] = [];
+  if (c.payment_date) events.push([c.payment_date, hi ? `${inr(c.disputed_amount)} की UPI पेमेंट मिली (${v(c.item_sold)} की बिक्री)` : `Received a UPI payment of ${inr(c.disputed_amount)} for the sale of ${v(c.item_sold)}`]);
+  for (const r of receipts) events.push([r.ts.slice(0, 10), hi ? `सुरक्षा रसीद दर्ज: ${r.item}, ₹${r.amount.toLocaleString("en-IN")}` : `Suraksha Rasid recorded: ${r.item}, ₹${r.amount.toLocaleString("en-IN")}`]);
+  (Object.keys(STEP_NAMES) as StepKey[]).forEach((k) => {
+    const st = p[k];
+    const [nh, ne] = STEP_NAMES[k];
+    const name = hi ? nh : ne;
+    if (st.sent) events.push([st.sent, `${name}: ${hi ? "भेजा / जमा किया" : "sent / handed in"}${st.proof ? (hi ? " (रसीद / कॉपी रखी)" : " (receipt / copy kept)") : ""}`]);
+    st.followUps.forEach((d, i) => events.push([d, `${name}: ${hi ? `फ़ॉलो-अप पत्र ${i + 1}` : `follow-up letter ${i + 1}`}`]));
+    if (st.done) events.push([st.done, `${name}: ${hi ? "पूरा" : "done"}${st.note ? ` (${st.note})` : ""}`]);
+  });
+  for (const l of log) events.push([l.date, l.kind === "bribe" ? (hi ? `पैसे की माँग दर्ज: ${l.text}` : `Demand for money recorded: ${l.text}`) : l.text]);
+  events.sort((a, b) => a[0].localeCompare(b[0]));
+  const facts = hi
+    ? [
+        `खाताधारक: ${v(c.shopkeeper_name)}, ${v(c.shop_name)}, ${v(c.city)}, ${v(c.state)}`,
+        `बैंक: ${v(c.bank_name)}, ${v(c.branch)} शाखा · खाता संख्या: ${BLANK}`,
+        `विवादित रकम: ${inr(c.disputed_amount)} · कुल रुकी रकम: ${inr(c.balance_stuck)}${c.hold_amount ? ` · बैंक के अनुसार रोक: ${inr(c.hold_amount)}` : ""}`,
+        `NCRP शिकायत नंबर: ${v(c.complaint_number)} · साइबर सेल / थाना: ${v(c.cyber_cell)}${c.officer_contact ? ` · अधिकारी: ${c.officer_contact}` : ""}`,
+      ]
+    : [
+        `Account holder: ${v(c.shopkeeper_name)}, ${v(c.shop_name)}, ${v(c.city)}, ${v(c.state)}`,
+        `Bank: ${v(c.bank_name)}, ${v(c.branch)} Branch · Account no.: ${BLANK}`,
+        `Disputed amount: ${inr(c.disputed_amount)} · Total blocked: ${inr(c.balance_stuck)}${c.hold_amount ? ` · Hold per bank: ${inr(c.hold_amount)}` : ""}`,
+        `NCRP complaint no.: ${v(c.complaint_number)} · Cyber cell / police station: ${v(c.cyber_cell)}${c.officer_contact ? ` · Officer: ${c.officer_contact}` : ""}`,
+      ];
+  const open = (Object.keys(STEP_NAMES) as StepKey[]).filter((k) => !p[k].done).map((k) => `• ${hi ? STEP_NAMES[k][0] : STEP_NAMES[k][1]}`);
+  const body = `${hi ? "केस फ़ाइल" : "CASE FILE"} · ${today(lang)}
+
+${hi ? "मुख्य जानकारी" : "Key facts"}
+${facts.join("\n")}
+
+${hi ? "तारीख़वार घटनाक्रम" : "Timeline"}
+${events.length ? events.map(([d, t]) => `${fmtDate(d, lang)}: ${t}`).join("\n") : "—"}
+
+${hi ? "अभी बाकी कदम" : "Steps still open"}
+${open.length ? open.join("\n") : hi ? "कोई नहीं" : "None"}
+
+${hi ? "कानूनी संदर्भ" : "Legal reference"}
+${rulingPara(c, lang)}
+${hi ? "केरल हाईकोर्ट (Dr. Sajeer v. RBI, WP(C) 12960/2023, अक्टूबर 2023) ने बैंकों को रोक पुलिस के पत्र में लिखी रकम तक सीमित रखने का निर्देश दिया था।" : "The Kerala High Court (Dr. Sajeer v. RBI, WP(C) 12960/2023, October 2023) directed banks to confine the freeze to the amount stated in the police requisition."}
+
+${hi ? "साथ में लगे दस्तावेज़: बैंक को पत्र, साइबर सेल को पत्र, फ़ॉलो-अप पत्र, रसीदें, UPI स्टेटमेंट, बैंक स्टेटमेंट, पहचान पत्र।" : "Documents attached: letter to the bank, letter to the cyber cell, follow-up letters, receipts, UPI statement, bank statement, ID proof."}${annexure(receipts, lang)}`;
+  return { title: hi ? "केस फ़ाइल" : "Case file", body };
 }

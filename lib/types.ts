@@ -84,3 +84,26 @@ export function mergeCase(base: CaseData, update: Partial<CaseData>): CaseData {
   }
   return out;
 }
+
+// ---------- The case ladder: what happens after the first letters ----------
+export type StepKey = "requisition" | "bankLetter" | "grievance" | "cellLetter" | "noc" | "released";
+export type StepState = {
+  done: string | null; // YYYY-MM-DD when finished
+  sent: string | null; // YYYY-MM-DD when the letter / request went out
+  proof: boolean; // stamped copy, email copy or post receipt kept
+  checkIn: string | null; // the date the shopkeeper chose to check for a reply
+  followUps: string[]; // dates follow-up letters were made
+  note: string | null; // e.g. grievance ID, how it was sent
+};
+export type Progress = Record<StepKey, StepState>;
+export type LogEntry = { date: string; kind: "bribe" | "note"; text: string };
+
+const emptyStep = (): StepState => ({ done: null, sent: null, proof: false, checkIn: null, followUps: [], note: null });
+export const emptyProgress = (): Progress => ({
+  requisition: emptyStep(),
+  bankLetter: emptyStep(),
+  grievance: emptyStep(),
+  cellLetter: emptyStep(),
+  noc: emptyStep(),
+  released: emptyStep(),
+});

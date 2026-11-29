@@ -10,25 +10,20 @@ import {
   type FieldKey,
   type Receipt,
   type ReceiptDraft,
+  type Progress,
+  type StepKey,
+  type StepState,
+  type LogEntry,
+  emptyProgress,
 } from "@/lib/types";
-import { bankRequest, checklist, cyberCellLetter, matchingReceipts, readBack, fmtDate, type Lang } from "@/lib/letters";
-import { SAMPLE_STORY, sampleCase, sampleReceipt } from "@/lib/sample";
+import { bankRequest, checklist, cyberCellLetter, followUpLetter, caseFile, matchingReceipts, readBack, fmtDate, type Lang } from "@/lib/letters";
+import { SAMPLE_STORY, sampleCase, sampleReceipt, sampleProgress } from "@/lib/sample";
 import { rulesExtract, rulesReceipt, findAmount } from "@/lib/rules";
 
 type Screen = "home" | "rasid" | "story" | "followup" | "readback" | "call" | "docs" | "track";
-const CASE_STORE = "bekasoor.case.v1";
+const CASE_STORE = "bekasoor.case.v2";
 
-/** What happens after the letters: each step's date (YYYY-MM-DD) once done. */
-type Progress = {
-  called: string | null;
-  bankLetter: string | null;
-  grievanceId: string | null;
-  cellLetter: string | null;
-  noc: string | null;
-  released: string | null;
-};
-const emptyProgress = (): Progress => ({ called: null, bankLetter: null, grievanceId: null, cellLetter: null, noc: null, released: null });
-type SavedCase = { caseData: CaseData; progress: Progress; savedAt: string };
+type SavedCase = { caseData: CaseData; progress: Progress; log: LogEntry[]; savedAt: string };
 
 function loadCase(): SavedCase | null {
   try {
@@ -103,13 +98,59 @@ const CALL_FIELDS: { key: FieldKey; hi: string; en: string; placeholder?: string
   { key: "hold_amount", hi: "कितनी रकम पर रोक है", en: "Amount on hold (₹)", placeholder: "1,40,000" },
 ];
 
-const TRACK_STEPS: { key: keyof Progress; hi: string; en: string; detail: string }[] = [
-  { key: "called", hi: "बैंक को कॉल किया", en: "Called the bank", detail: "शिकायत नंबर, साइबर सेल और रोकी गई रकम पूछी। · Asked for the complaint number, cyber cell and amount on hold." },
-  { key: "bankLetter", hi: "बैंक को पत्र दिया", en: "Gave the letter to the bank", detail: "ब्रांच में जमा करें और मुहर लगी रिसीविंग कॉपी लें। · Hand it in at the branch and keep a stamped receiving copy." },
-  { key: "grievanceId", hi: "GRM शिकायत ID मिली", en: "Got the grievance ID", detail: "बैंक आपकी ओर से नेशनल साइबर क्राइम पोर्टल के शिकायत निवारण मॉड्यूल पर शिकायत दर्ज करता है। · The bank files your grievance on the national cyber-crime portal's Grievance Redressal Module." },
-  { key: "cellLetter", hi: "साइबर सेल को पत्र भेजा", en: "Sent the cyber cell letter", detail: "ईमेल या डाक से, बिक्री के सबूत के साथ। · By email or post, with proof of the sale." },
-  { key: "noc", hi: "साइबर सेल ने मंज़ूरी दी", en: "Cyber cell cleared it", detail: "संतुष्ट होने पर साइबर सेल बैंक को NOC देता है या सिर्फ़ विवादित रकम पर लियन रखने को कहता है। · Once satisfied, the cyber cell gives the bank an NOC or asks it to hold only the disputed amount." },
-  { key: "released", hi: "बाकी खाता चालू हुआ", en: "Rest of the account released", detail: "बैंक से लिखित पुष्टि लें। · Get written confirmation from the bank." },
+const addDays = (iso: string, n: number) => {
+  const d = new Date(iso + "T12:00:00");
+  d.setDate(d.getDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+
+/** The ladder. Each rung: who decides, what you send, what proof to keep, what to do if stuck. */
+const LADDER: { key: StepKey; hi: string; en: string; who: string; detail: string; letter?: boolean; optional?: boolean }[] = [
+  {
+    key: "requisition",
+    hi: "पता करें: किसने और कितनी रकम पर रोक लगाई",
+    en: "Find out who froze it and for how much",
+    who: "बैंक · The bank",
+    detail: "बैंक से पुलिस के पत्र (requisition) की कॉपी और उसमें लिखी रकम माँगें। केरल हाईकोर्ट (2023) ने बैंकों से कहा था कि रोक उसी रकम तक रखें। · Ask the bank for the police requisition and the amount in it.",
+  },
+  {
+    key: "bankLetter",
+    hi: "बैंक को लिखित आवेदन दें",
+    en: "Give the bank your written request",
+    who: "बैंक शाखा · Your branch",
+    detail: "ब्रांच में जमा करें, मुहर लगी रिसीविंग कॉपी रखें। · Hand it in and keep a stamped receiving copy.",
+    letter: true,
+  },
+  {
+    key: "grievance",
+    hi: "शिकायत पोर्टल पर शिकायत (अगर बैंक दर्ज करे)",
+    en: "Grievance on the official portal, if your bank files one",
+    who: "बैंक · The bank",
+    detail: "बैंक से पूछें कि वह शिकायत निवारण पोर्टल पर आपकी शिकायत कैसे दर्ज करेगा, और ID लिख लें। · Ask your bank how it raises a grievance on the portal, and note the ID.",
+    optional: true,
+  },
+  {
+    key: "cellLetter",
+    hi: "साइबर सेल को पत्र भेजें, बिना यात्रा के शुरू करें",
+    en: "Send the cyber cell your letter, start without travelling",
+    who: "जाँच अधिकारी · The investigating officer",
+    detail: "ईमेल या रजिस्टर्ड डाक से, सबूत के साथ। ईमेल / डाक की रसीद रखें। · By email or registered post, with proof. Keep the email or postal receipt.",
+    letter: true,
+  },
+  {
+    key: "noc",
+    hi: "साइबर सेल की मंज़ूरी",
+    en: "Cyber cell clears it",
+    who: "साइबर सेल · The cyber cell",
+    detail: "साइबर सेल बैंक को NOC देता है या सिर्फ़ विवादित रकम पर रोक रखने को कहता है। · It gives the bank an NOC, or limits the hold to the disputed amount.",
+  },
+  {
+    key: "released",
+    hi: "बाकी खाता चालू, लिखित पुष्टि लें",
+    en: "Rest of the account released, in writing",
+    who: "बैंक · The bank",
+    detail: "बैंक से लिखित पुष्टि लें और केस फ़ाइल में रखें। · Get written confirmation from the bank.",
+  },
 ];
 
 function callScript(c: CaseData): [string, string][] {
@@ -117,9 +158,9 @@ function callScript(c: CaseData): [string, string][] {
   const amt = c.disputed_amount !== null ? `₹${c.disputed_amount.toLocaleString("en-IN")}` : "विवादित रकम";
   return [
     [`नमस्ते, मेरा ${bank} में खाता है${c.branch ? `, ${c.branch} ब्रांच` : ""}। मेरे खाते पर रोक लगी है।`, "Hello, I have an account with you. My account has been put on hold."],
-    ["यह रोक किस शिकायत की वजह से है? कृपया NCRP शिकायत या एक्नॉलेजमेंट नंबर बताइए।", "Which complaint is this hold for? Please give me the NCRP complaint or acknowledgement number."],
+    ["यह रोक किस पुलिस पत्र (requisition) पर लगी है? उसकी कॉपी और NCRP शिकायत नंबर दीजिए।", "Which police requisition is this hold based on? Please give me a copy and the NCRP complaint number."],
     ["किस साइबर सेल या पुलिस थाने ने रोक लगवाई है? जाँच अधिकारी का नाम और नंबर क्या है?", "Which cyber cell or police station asked for it? What is the investigating officer's name and number?"],
-    [`कितनी रकम पर रोक है: पूरे खाते पर, या सिर्फ़ ${amt} पर?`, `How much is on hold: the whole account, or only ${amt}?`],
+    [`उस पत्र में कितनी रकम लिखी है? रोक सिर्फ़ उतनी रकम (${amt}) पर रखिए, पूरे खाते पर नहीं।`, `What amount does that requisition name? Please hold only that amount (${amt}), not the whole account.`],
     ["मेरी ओर से शिकायत निवारण मॉड्यूल (GRM) पर शिकायत दर्ज कर दीजिए। मैं लिखित आवेदन भी दूँगा/दूँगी।", "Please file a grievance for me on the Grievance Redressal Module. I will also give a written request."],
   ];
 }
@@ -136,7 +177,11 @@ export default function Home() {
   const [typed, setTyped] = useState("");
   const [flash, setFlash] = useState<string | null>(null);
   const [lang, setLang] = useState<Lang>("en");
-  const [tab, setTab] = useState<"bank" | "cell" | "check">("bank");
+  const [tab, setTab] = useState<"bank" | "cell" | "check" | "follow" | "file">("bank");
+  const [followStep, setFollowStep] = useState<StepKey>("bankLetter");
+  const [log, setLog] = useState<LogEntry[]>([]);
+  const [bribeOpen, setBribeOpen] = useState(false);
+  const [bribe, setBribe] = useState({ who: "", amount: "", how: "", date: "" });
   const [editing, setEditing] = useState<FieldKey | null>(null);
   const [progress, setProgress] = useState<Progress>(emptyProgress());
   const [holdDraft, setHoldDraft] = useState("");
@@ -156,21 +201,39 @@ export default function Home() {
   useEffect(() => {
     if (!["readback", "call", "docs", "track"].includes(screen)) return;
     if (source === "sample") return;
-    const c: SavedCase = { caseData, progress, savedAt: new Date().toISOString() };
+    const c: SavedCase = { caseData, progress, log, savedAt: new Date().toISOString() };
     storeCase(c);
     setSaved(c);
-  }, [caseData, progress, screen, source]);
+  }, [caseData, progress, log, screen, source]);
 
   const resumeCase = (to: Screen) => {
     if (!saved) return;
     setCaseData(saved.caseData);
     caseRef.current = saved.caseData;
     setProgress(saved.progress ?? emptyProgress());
+    setLog(saved.log ?? []);
     setSource(null);
     go(to);
   };
 
-  const markStep = (k: keyof Progress, done: boolean) => setProgress((p) => ({ ...p, [k]: done ? todayIso() : null }));
+  const updateStep = (k: StepKey, patch: Partial<StepState>) => setProgress((p) => ({ ...p, [k]: { ...p[k], ...patch } }));
+  const markStep = (k: StepKey, done: boolean) => updateStep(k, { done: done ? todayIso() : null });
+  const markSent = (k: StepKey, date: string) =>
+    setProgress((p) => ({ ...p, [k]: { ...p[k], sent: date || null, checkIn: p[k].checkIn ?? (date ? addDays(date, 7) : null) } }));
+  const makeFollowUp = (k: StepKey) => {
+    updateStep(k, { followUps: [...progress[k].followUps, todayIso()], checkIn: addDays(todayIso(), 7) });
+    setFollowStep(k);
+    setTab("follow");
+    go("docs");
+  };
+  const saveBribe = () => {
+    if (!bribe.who && !bribe.amount && !bribe.how) return;
+    const text = [bribe.who && `कौन / who: ${bribe.who}`, bribe.amount && `रकम / amount: ${bribe.amount}`, bribe.how && `कैसे / how: ${bribe.how}`].filter(Boolean).join("; ");
+    setLog((l) => [...l, { date: bribe.date || todayIso(), kind: "bribe", text }]);
+    setBribe({ who: "", amount: "", how: "", date: "" });
+    setBribeOpen(false);
+    setFlash("दर्ज हो गया। पैसे न दें। · Recorded in your case file. Don't pay.");
+  };
 
   // Bank-call answers: speak what the bank said, or type it.
   const onBankCall = (text: string) => handleCaseText(text, "complaint_number", "call");
@@ -227,7 +290,7 @@ export default function Home() {
         else if (after === "call") {
           setHoldDraft(merged.hold_amount ? merged.hold_amount.toLocaleString("en-IN") : "");
           setFlash("✓ बैंक की जानकारी जुड़ गई · Added what the bank told you");
-          if (!progress.called) setProgress((p) => ({ ...p, called: todayIso() }));
+          if (!progress.requisition.done) setProgress((p) => ({ ...p, requisition: { ...p.requisition, done: todayIso(), sent: p.requisition.sent ?? todayIso() } }));
         } else {
           setScreen("readback");
           speak(readBack(merged));
@@ -238,11 +301,12 @@ export default function Home() {
         setBusy(false);
       }
     },
-    [askNext, asked, progress.called]
+    [askNext, asked, progress.requisition.done]
   );
 
   const startStory = () => {
     setProgress(emptyProgress());
+    setLog([]);
     setCaseData(emptyCase());
     caseRef.current = emptyCase();
     setAsked([]);
@@ -274,7 +338,8 @@ export default function Home() {
   };
 
   const runSample = () => {
-    setProgress(emptyProgress());
+    setProgress(sampleProgress());
+    setLog([]);
     const c = sampleCase();
     setCaseData(c);
     caseRef.current = c;
@@ -282,8 +347,8 @@ export default function Home() {
     setAsked([]);
     setSource("sample");
     const r = sampleReceipt();
-    const existing = loadReceipts();
-    if (!existing.some((x) => x.id === r.id)) saveReceipts([r, ...existing]);
+    // Always refresh the sample receipt so its date matches the sample payment.
+    saveReceipts([r, ...loadReceipts().filter((x) => x.id !== r.id)]);
     go("readback");
     setTimeout(() => speak(readBack(c)), 150);
   };
@@ -369,6 +434,8 @@ export default function Home() {
 
   const matched = matchingReceipts(caseData, receipts);
   const docs = {
+    follow: followUpLetter(caseData, followStep, progress[followStep].sent, lang),
+    file: caseFile(caseData, progress, log, matched, lang),
     bank: bankRequest(caseData, matched, lang),
     cell: cyberCellLetter(caseData, matched, lang),
     check: checklist(caseData, matched, lang),
@@ -537,7 +604,7 @@ export default function Home() {
                       {saved.caseData.bank_name ?? "बैंक"} · {saved.caseData.disputed_amount !== null ? `₹${saved.caseData.disputed_amount.toLocaleString("en-IN")}` : "—"}
                     </p>
                     <p className="resume-sub">
-                      {Object.values(saved.progress ?? {}).filter(Boolean).length} / 6 कदम पूरे · steps done
+                      {Object.values(saved.progress ?? {}).filter((st) => st?.done).length} / 6 कदम पूरे · steps done
                     </p>
                     <div className="row">
                       <button className="btn-primary" onClick={() => resumeCase("track")}>
@@ -572,51 +639,51 @@ export default function Home() {
 
             <section className="how">
               <h2 className="section-title">
-                कैसे काम करता है <small>How it works</small>
+                पत्र पर नहीं रुकते, खाता खुलने तक साथ <small>We don&apos;t stop at a letter</small>
               </h2>
               <ol className="how-steps">
                 <li>
                   <span className="num">1</span>
                   <b>बोलकर बताइए</b>
-                  <span>क्या हुआ, कौन सा बैंक, कितनी रकम।</span>
-                  <small>Tell what happened</small>
+                  <span>हिंदी में, जैसे किसी से बात करते हैं।</span>
+                  <small>Tell what happened, by voice</small>
                 </li>
                 <li>
                   <span className="num">2</span>
-                  <b>कुछ सवालों के जवाब</b>
-                  <span>जो छूट गया, वो हम पूछ लेंगे।</span>
-                  <small>Answer a few questions</small>
+                  <b>पता करें किसने रोका</b>
+                  <span>बैंक से पुलिस का पत्र और उसमें लिखी रकम।</span>
+                  <small>Find out who froze it, and for how much</small>
                 </li>
                 <li>
                   <span className="num">3</span>
-                  <b>जाँचें और सुधारें</b>
-                  <span>हम पढ़कर सुनाएँगे, आप बोलकर सुधारें।</span>
-                  <small>Check and correct</small>
+                  <b>सही दफ़्तर, सही पत्र, सबूत के साथ</b>
+                  <span>बैंक और साइबर सेल, बिना यात्रा के शुरुआत।</span>
+                  <small>The right request to the right office, with proof</small>
                 </li>
                 <li>
                   <span className="num">4</span>
-                  <b>पत्र पाएँ</b>
-                  <span>बैंक और साइबर सेल के लिए, हिंदी और अंग्रेज़ी में।</span>
-                  <small>Get your letters</small>
+                  <b>जवाब तक पीछा</b>
+                  <span>जवाब न आए तो अगला पत्र। ज़रूरत हो तो वकील के लिए पूरी केस फ़ाइल।</span>
+                  <small>Follow up until it&apos;s released, or a lawyer takes over</small>
                 </li>
               </ol>
             </section>
 
             <section className="facts-strip">
               <div>
+                <b>₹300 → ₹4 लाख</b>
+                <span>केरल के एक पथिरी विक्रेता का खाता एक GPay पेमेंट पर 6.5 महीने फ्रीज़ रहा। उन्हें कभी पता नहीं चला कि क्यों खुला।</span>
+                <small>A Kerala food seller, 2022 to 2023 (Onmanorama)</small>
+              </div>
+              <div>
+                <b>4 बार दिल्ली</b>
+                <span>एक व्यक्ति ने ₹5,000 के विवाद में ₹5 लाख फ्रीज़ होने पर करीब ₹2.5 लाख ख़र्च किए, 7 महीने लगे।</span>
+                <small>Four trips to Delhi, about 7 months (Onmanorama, name changed)</small>
+              </div>
+              <div>
                 <b>36,000+</b>
-                <span>खाते, एक ही फरीदाबाद केस में फ्लैग या फ्रीज़ हुए (प्रेस रिपोर्ट)</span>
-                <small>accounts reportedly flagged or frozen in one Faridabad case</small>
-              </div>
-              <div>
-                <b>₹826</b>
-                <span>की एक पेमेंट पर एक दुकानदार का पूरा खाता फ्रीज़</span>
-                <small>one payment that froze a shopkeeper&apos;s entire account</small>
-              </div>
-              <div>
-                <b>1 जुलाई 2027</b>
-                <span>से RBI के नए नियम लागू होंगे — मदद आज चाहिए</span>
-                <small>when RBI&apos;s new rules take effect; the pain is now</small>
+                <span>खाते एक ही फरीदाबाद केस में फ्लैग या फ्रीज़ हुए (प्रेस रिपोर्ट)</span>
+                <small>accounts reportedly flagged or frozen in one case, 2025</small>
               </div>
             </section>
           </>
@@ -817,9 +884,9 @@ export default function Home() {
               <p className="kicker">चरण 4 · Step 4 (ज़रूरी नहीं · optional)</p>
               <h2>पहले बैंक को कॉल करें</h2>
               <p className="sub">
-                बैंक अकेले रोक नहीं हटा सकता, पर वह बता सकता है कि रोक किसने और कितनी रकम पर लगाई है। ये जानकारी आपके पत्रों में जुड़ जाएगी।
+                बैंक से पूछें कि रोक किस पुलिस पत्र पर लगी है और उसमें कितनी रकम लिखी है। केरल हाईकोर्ट (2023) ने बैंकों से कहा था कि रोक उसी रकम तक रखें। ये जवाब आपके पत्रों में जुड़ जाएँगे।
                 <br />
-                <span className="en">The bank usually can&apos;t lift a police-ordered hold on its own, but it can tell you who asked for it and how much is held. Those answers go into your letters.</span>
+                <span className="en">Ask which police requisition the hold is based on and what amount it names. In 2023 the Kerala High Court told banks to limit the freeze to that amount. Your answers go into your letters.</span>
               </p>
               <h3 className="script-title">कॉल पर यह पूछें · Ask this on the call</h3>
               <ol className="script">
@@ -877,7 +944,7 @@ export default function Home() {
               <button
                 className="btn-green xl block"
                 onClick={() => {
-                  if (caseData.complaint_number || caseData.cyber_cell || caseData.hold_amount) markStep("called", true);
+                  if ((caseData.complaint_number || caseData.cyber_cell || caseData.hold_amount) && !progress.requisition.done) markStep("requisition", true);
                   go("docs");
                 }}
               >
@@ -895,33 +962,91 @@ export default function Home() {
           <section className="two-col">
             <div className="panel">
               <p className="kicker">चरण 6 · Step 6</p>
-              <h2>आगे क्या करें</h2>
+              <h2>जब तक खाता न खुले, हम साथ हैं</h2>
               <p className="sub">
-                हर कदम पूरा होने पर टिक करें। आपका केस इसी फ़ोन पर सेव रहता है।
+                हर सीढ़ी पर: किसे भेजना है, क्या सबूत रखना है, और जवाब न आए तो अगला पत्र। आपका केस इसी फ़ोन पर सेव रहता है।
                 <br />
-                <span className="en">Tick each step when it&apos;s done. Your case stays saved on this phone.</span>
+                <span className="en">Each rung says who decides, what to send, what proof to keep, and what to do if nobody replies. Your case stays on this phone.</span>
               </p>
               <ol className="track">
-                {TRACK_STEPS.map((t, i) => {
-                  const done = t.key === "grievanceId" ? !!progress.grievanceId : !!progress[t.key];
+                {LADDER.map((t, i) => {
+                  const st = progress[t.key];
+                  const done = !!st.done;
+                  const overdue = !done && !!st.checkIn && st.checkIn <= todayIso();
                   return (
-                    <li key={t.key} className={done ? "done" : ""}>
+                    <li key={t.key} className={`${done ? "done" : ""} ${overdue ? "overdue" : ""}`}>
                       <span className="track-dot">{done ? "✓" : i + 1}</span>
                       <div className="track-body">
                         <b>{t.hi}</b>
-                        <small>{t.en}</small>
+                        <small>
+                          {t.en} · {t.who}
+                          {t.optional ? " · ज़रूरी नहीं / optional" : ""}
+                        </small>
                         <p>{t.detail}</p>
-                        {t.key === "grievanceId" ? (
-                          <input
-                            id="grievance-id"
-                            className="track-input"
-                            placeholder="शिकायत ID लिखें · Enter grievance ID"
-                            value={progress.grievanceId ?? ""}
-                            onChange={(e) => setProgress((p) => ({ ...p, grievanceId: e.target.value || null }))}
-                          />
-                        ) : (
-                          <button className={done ? "btn-outline small-btn" : "btn-green small-btn"} onClick={() => markStep(t.key, !done)}>
-                            {done ? `✓ ${fmtDate(progress[t.key], "en")} · पूर्ववत करें` : "हो गया · Mark done"}
+
+                        {t.key === "requisition" && !done && (
+                          <div className="row">
+                            <button className="btn-outline small-btn" onClick={() => go("call")}>
+                              कॉल स्क्रिप्ट · Call script
+                            </button>
+                            <button className="btn-green small-btn" onClick={() => markStep("requisition", true)}>
+                              पता चल गया · Found out
+                            </button>
+                            <button className="link-btn" onClick={() => { markSent("requisition", st.sent ?? todayIso()); makeFollowUp("bankLetter"); }}>
+                              बैंक ने नहीं बताया? · Bank won&apos;t say?
+                            </button>
+                          </div>
+                        )}
+
+                        {t.letter && !done && (
+                          <div className="rung-form">
+                            <label>
+                              भेजने की तारीख़ · Sent on
+                              <input id={`sent-${t.key}`} type="date" value={st.sent ?? ""} onChange={(e) => markSent(t.key, e.target.value)} />
+                            </label>
+                            <label className="check-label">
+                              <input id={`proof-${t.key}`} type="checkbox" checked={st.proof} onChange={(e) => updateStep(t.key, { proof: e.target.checked })} />
+                              {t.key === "bankLetter" ? "मुहर लगी रिसीविंग कॉपी रखी · Kept a stamped copy" : "ईमेल / डाक रसीद रखी · Kept the email or postal receipt"}
+                            </label>
+                            <label>
+                              जवाब कब तक देखें · Check for a reply on
+                              <input id={`check-${t.key}`} type="date" value={st.checkIn ?? ""} onChange={(e) => updateStep(t.key, { checkIn: e.target.value || null })} />
+                            </label>
+                            {st.followUps.length > 0 && <p className="fine">फ़ॉलो-अप बने · Follow-ups made: {st.followUps.map((d) => fmtDate(d, "en")).join(", ")}</p>}
+                            {overdue && <p className="overdue-note">जवाब का समय निकल गया · Your check-in date has passed</p>}
+                            <div className="row">
+                              <button className="btn-outline small-btn" onClick={() => { setTab(t.key === "bankLetter" ? "bank" : "cell"); go("docs"); }}>
+                                पत्र देखें · View letter
+                              </button>
+                              <button className={overdue ? "btn-primary small-btn" : "btn-outline small-btn"} onClick={() => makeFollowUp(t.key)} disabled={!st.sent}>
+                                जवाब नहीं आया? फ़ॉलो-अप · No reply? Follow up
+                              </button>
+                              <button className="btn-green small-btn" onClick={() => markStep(t.key, true)}>
+                                जवाब मिला · Got a reply
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {t.key === "grievance" && !done && (
+                          <div className="row">
+                            <input id="grievance-id" className="track-input" placeholder="शिकायत ID · Grievance ID" value={st.note ?? ""} onChange={(e) => updateStep("grievance", { note: e.target.value || null })} />
+                            <button className="btn-green small-btn" onClick={() => markStep("grievance", true)} disabled={!st.note}>
+                              सेव · Save
+                            </button>
+                          </div>
+                        )}
+
+                        {(t.key === "noc" || t.key === "released") && !done && (
+                          <button className="btn-green small-btn" onClick={() => markStep(t.key, true)}>
+                            हो गया · Mark done
+                          </button>
+                        )}
+
+                        {done && (
+                          <button className="link-btn" onClick={() => markStep(t.key, false)}>
+                            ✓ {fmtDate(st.done, "en")}
+                            {st.note ? ` · ${st.note}` : ""} · पूर्ववत करें / undo
                           </button>
                         )}
                       </div>
@@ -929,30 +1054,67 @@ export default function Home() {
                   );
                 })}
               </ol>
+              <div className="handover">
+                <b>{progress.released.done ? "आपका खाता चालू हो गया 🎉" : "रास्ता बंद लग रहा है?"}</b>
+                <span>
+                  {progress.released.done
+                    ? "Your account is released. Keep the case file and the bank's written confirmation."
+                    : "Take your case file to a lawyer or your District Legal Services Authority (ask whether you qualify for free legal aid). In Kerala (2023) and Bombay (2025), people in your situation got relief from the High Court."}
+                </span>
+                <button className="btn-primary" onClick={() => { setTab("file"); go("docs"); }}>
+                  केस फ़ाइल देखें · Open case file
+                </button>
+              </div>
             </div>
             <aside className="panel">
               <h3 className="panel-title">
-                जवाब नहीं आ रहा? <small>No reply? What people in your situation have done</small>
+                किसी ने पैसे माँगे? <small>Did anyone ask you for money to unfreeze it?</small>
               </h3>
-              <ul className="help-list">
-                <li>
-                  <b>बैंक के शिकायत अधिकारी को लिखें</b>
-                  <span>Write to the bank&apos;s grievance officer, with your stamped receiving copy.</span>
-                </li>
-                <li>
-                  <b>मुफ़्त कानूनी मदद लें</b>
-                  <span>Your District Legal Services Authority (DLSA) gives free legal help.</span>
-                </li>
-                <li>
-                  <b>हाईकोर्ट का रास्ता</b>
-                  <span>
-                    In Nov 2025, shopkeepers whose whole accounts were frozen went to the Bombay High Court, which quashed the police freeze letters. A lawyer can tell you if this fits your case.
-                  </span>
-                </li>
-              </ul>
               <p className="warn-box">
-                <b>सावधान:</b> रोक हटवाने के लिए पैसे माँगने वाला कोई भी व्यक्ति धोखेबाज़ है। · Anyone asking for money to remove the hold is a fraudster.
+                <b>पैसे न दें।</b> खाता खुलवाने के लिए पैसे माँगना अपराध है। Gujarat और Kerala में ऐसे मामलों में पुलिसकर्मियों पर केस दर्ज हुए हैं। · Don&apos;t pay. In Gujarat and Kerala, police officers have been booked in such cases.
               </p>
+              <p className="sub">
+                कौन, कब, कितना, कैसे: लिख लें। कॉल रिकॉर्डिंग या मैसेज संभालकर रखें। अपने राज्य के भ्रष्टाचार निरोधक ब्यूरो (ACB) या वरिष्ठ पुलिस अधिकारी को शिकायत कर सकते हैं।
+                <br />
+                <span className="en">Note who, when, how much and how. Keep call recordings or messages. You can complain to your state&apos;s Anti-Corruption Bureau or a senior police officer.</span>
+              </p>
+              {!bribeOpen ? (
+                <button className="btn-outline block" onClick={() => setBribeOpen(true)}>
+                  घटना दर्ज करें · Record what happened
+                </button>
+              ) : (
+                <div className="call-fields">
+                  <label className="call-field">
+                    <span>कौन (नाम / पद / थाना) <small>Who</small></span>
+                    <input id="bribe-who" value={bribe.who} onChange={(e) => setBribe({ ...bribe, who: e.target.value })} />
+                  </label>
+                  <label className="call-field">
+                    <span>कितने पैसे माँगे <small>Amount asked</small></span>
+                    <input id="bribe-amount" value={bribe.amount} onChange={(e) => setBribe({ ...bribe, amount: e.target.value })} />
+                  </label>
+                  <label className="call-field">
+                    <span>कैसे (फ़ोन / मिलकर / मैसेज) <small>How</small></span>
+                    <input id="bribe-how" value={bribe.how} onChange={(e) => setBribe({ ...bribe, how: e.target.value })} />
+                  </label>
+                  <label className="call-field">
+                    <span>तारीख़ <small>Date</small></span>
+                    <input id="bribe-date" type="date" value={bribe.date} onChange={(e) => setBribe({ ...bribe, date: e.target.value })} />
+                  </label>
+                  <button className="btn-primary" onClick={saveBribe}>
+                    केस फ़ाइल में जोड़ें · Add to case file
+                  </button>
+                </div>
+              )}
+              {log.filter((l) => l.kind === "bribe").length > 0 && (
+                <ul className="help-list">
+                  {log.filter((l) => l.kind === "bribe").map((l, i) => (
+                    <li key={i}>
+                      <b>{fmtDate(l.date, "en")}</b>
+                      <span>{l.text}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
               <button className="btn-outline block" onClick={() => go("docs")}>
                 ← पत्र देखें · Back to letters
               </button>
@@ -978,6 +1140,8 @@ export default function Home() {
                     ["bank", "बैंक को पत्र", "Request to your bank"],
                     ["cell", "साइबर सेल को पत्र", "Letter to the cyber cell"],
                     ["check", "चेकलिस्ट", "Evidence & next steps"],
+                    ...(progress[followStep].followUps.length ? ([["follow", "फ़ॉलो-अप पत्र", "Follow-up letter"]] as const) : []),
+                    ["file", "केस फ़ाइल", "Case file for a lawyer"],
                   ] as const
                 ).map(([k, hi, en]) => (
                   <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>
