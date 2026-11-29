@@ -13,6 +13,7 @@ import {
 } from "@/lib/types";
 import { bankRequest, checklist, cyberCellLetter, matchingReceipts, readBack, fmtDate, type Lang } from "@/lib/letters";
 import { SAMPLE_STORY, sampleCase, sampleReceipt } from "@/lib/sample";
+import { rulesExtract, rulesReceipt } from "@/lib/rules";
 
 type Screen = "home" | "rasid" | "story" | "followup" | "readback" | "docs";
 const STORE = "bekasoor.receipts.v1";
@@ -26,14 +27,25 @@ function loadReceipts(): Receipt[] {
   }
 }
 
-async function callExtract(payload: object) {
-  const res = await fetch("/api/extract", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) throw new Error(`extract failed: ${res.status}`);
-  return (await res.json()) as { data: unknown; source: "claude" | "rules" };
+type ExtractPayload =
+  | { mode: "case"; text: string; current: CaseData; askedField: FieldKey | null; today: string }
+  | { mode: "receipt"; text: string };
+
+/** Calls the server; if the network or server fails, runs the rules extractor in the browser. */
+async function callExtract(payload: ExtractPayload): Promise<{ data: unknown; source: "claude" | "rules" }> {
+  try {
+    const res = await fetch("/api/extract", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(25_000),
+    });
+    if (!res.ok) throw new Error(`extract failed: ${res.status}`);
+    return (await res.json()) as { data: unknown; source: "claude" | "rules" };
+  } catch {
+    if (payload.mode === "receipt") return { data: rulesReceipt(payload.text), source: "rules" };
+    return { data: rulesExtract(payload.text, new Date(payload.today), payload.askedField), source: "rules" };
+  }
 }
 
 export default function Home() {

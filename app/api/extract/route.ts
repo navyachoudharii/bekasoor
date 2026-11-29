@@ -50,7 +50,8 @@ Return every field. Rules:
 const RECEIPT_SYSTEM = `You turn a shopkeeper's one-line spoken sale note (Hindi, Hinglish or English) into a sale record.
 item: short English phrase for what was sold. amount: rupees as a number. memo: bill / cash memo number if said, else null. Use null for anything not said.`;
 
-const client = process.env.ANTHROPIC_API_KEY ? new Anthropic() : null;
+// Short timeout, no retries: a slow call falls back to the rules extractor.
+const client = process.env.ANTHROPIC_API_KEY ? new Anthropic({ timeout: 20_000, maxRetries: 0 }) : null;
 
 type Body =
   | { mode: "case"; text: string; current: CaseData; askedField?: FieldKey | null; today: string }
@@ -63,6 +64,9 @@ export async function POST(req: Request) {
   } catch {
     return Response.json({ error: "bad json" }, { status: 400 });
   }
+  if (body.mode === "case" && JSON.stringify(body.current ?? {}).length > 4000) {
+    return Response.json({ error: "current too large" }, { status: 400 });
+  }
   if (!body.text || typeof body.text !== "string" || body.text.length > 4000) {
     return Response.json({ error: "text required (max 4000 chars)" }, { status: 400 });
   }
@@ -72,7 +76,7 @@ export async function POST(req: Request) {
       try {
         const res = await client.messages.parse({
           model: "claude-opus-5-5",
-          max_tokens: 1024,
+          max_tokens: 4096,
           system: RECEIPT_SYSTEM,
           messages: [{ role: "user", content: body.text }],
           output_config: { format: zodOutputFormat(ReceiptSchema), effort: "low" },
@@ -101,7 +105,7 @@ export async function POST(req: Request) {
         .join("\n\n");
       const res = await client.messages.parse({
         model: "claude-opus-5-5",
-        max_tokens: 2048,
+        max_tokens: 8192,
         system: CASE_SYSTEM,
         messages: [{ role: "user", content: prompt }],
         output_config: { format: zodOutputFormat(CaseSchema), effort: "low" },

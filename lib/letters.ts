@@ -22,19 +22,19 @@ const today = (lang: Lang) => new Date().toLocaleDateString(lang === "hi" ? "hi-
 /** The one verified ruling. Binding in Maharashtra, persuasive elsewhere. */
 export const RULING = {
   name: "Kartik Yogeshwar Chatur v. Union of India",
-  citation: "2025:BHC-NAG:12612-DB",
+  citation: "2025 SCC OnLine Bom 4778",
   court: "Bombay High Court (Nagpur Bench)",
-  when: "November 2025",
+  when: "decided 20 November 2025",
 };
 
 function rulingPara(c: CaseData, lang: Lang) {
   const binding = c.state === "Maharashtra";
   if (lang === "hi") {
-    return `${RULING.name} (${RULING.citation}, नवंबर 2025) में माननीय बॉम्बे हाईकोर्ट (नागपुर बेंच) ने कहा है कि जाँच एजेंसी को BNSS की धारा 106 के तहत बैंक खाते को डेबिट-फ्रीज़ करने का अधिकार नहीं है, और केवल विवादित रकम पर लियन (lien) लगाया जा सकता है। ${
+    return `${RULING.name} (${RULING.citation}, 20 नवंबर 2025 को निर्णीत) में माननीय बॉम्बे हाईकोर्ट (नागपुर बेंच) ने कहा है कि जाँच एजेंसी BNSS की धारा 106 के तहत बैंक खाते को डेबिट-फ्रीज़ नहीं कर सकती (कुर्की के लिए धारा 107 के तहत आदेश चाहिए), और बैंक केवल विवादित रकम पर लियन (lien) लगा सकते हैं, जब तक कोई सक्षम प्राधिकारी अलग आदेश न दे। ${
       binding ? "मेरा खाता महाराष्ट्र में है, जहाँ यह फ़ैसला बाध्यकारी है।" : "मैं सम्मानपूर्वक इस फ़ैसले पर भरोसा करता/करती हूँ।"
     }`;
   }
-  return `In ${RULING.name} (${RULING.citation}, ${RULING.when}), the Hon'ble ${RULING.court} held that an investigating agency has no power to debit-freeze a bank account under Section 106 of the BNSS, and that only the disputed amount may be marked as a lien. ${
+  return `In ${RULING.name} (${RULING.citation}, ${RULING.when}), the Hon'ble ${RULING.court} held that an investigating agency cannot debit-freeze a bank account under Section 106 of the BNSS (attachment needs an order under Section 107), and that banks may only place the disputed amount under lien unless a competent authority orders otherwise. ${
     binding ? "My account is held in Maharashtra, where this judgment is binding." : "I respectfully rely on this judgment."
   }`;
 }
@@ -42,7 +42,7 @@ function rulingPara(c: CaseData, lang: Lang) {
 function enclosures(c: CaseData, receipts: Receipt[], lang: Lang): string[] {
   const hi = lang === "hi";
   const list: string[] = [];
-  if (receipts.length) list.push(hi ? "अनुलग्नक A: बिक्री के समय दर्ज की गई बिक्री रसीद (सुरक्षा रसीद)" : "Annexure A: Sale record made at the time of sale (Suraksha Rasid)");
+  if (receipts.length) list.push(hi ? "अनुलग्नक A: बोलकर दर्ज की गई बिक्री रसीद (सुरक्षा रसीद)" : "Annexure A: Spoken sale record (Suraksha Rasid)");
   if (c.has_bill) list.push(hi ? "उस बिक्री का बिल / कैश मेमो" : "Bill / cash memo for the sale");
   if (c.has_register) list.push(hi ? "स्टॉक / बिक्री रजिस्टर का पन्ना" : "Page of the stock / sales register");
   if (c.has_cctv) list.push(hi ? "दुकान का CCTV फुटेज (पेन ड्राइव में)" : "CCTV footage from the shop (on a pen drive)");
@@ -69,8 +69,8 @@ function annexure(receipts: Receipt[], lang: Lang) {
     })
     .join("\n");
   return hi
-    ? `\n\n──────────\nअनुलग्नक A: सुरक्षा रसीद (बिक्री के समय दर्ज)\nये रिकॉर्ड बिक्री के समय ही, खाता फ्रीज़ होने से पहले, Bekasoor ऐप में बोलकर दर्ज किए गए थे:\n${rows}`
-    : `\n\n──────────\nAnnexure A: Suraksha Rasid (recorded at the time of sale)\nThese records were spoken into the Bekasoor app at the time of each sale, before the account was frozen:\n${rows}`;
+    ? `\n\n──────────\nअनुलग्नक A: सुरक्षा रसीद\nये बिक्री रिकॉर्ड Bekasoor ऐप में बोलकर दर्ज किए गए थे। हर रिकॉर्ड के साथ उसे दर्ज करने का समय लिखा है:\n${rows}`
+    : `\n\n──────────\nAnnexure A: Suraksha Rasid\nThese sale records were spoken into the Bekasoor app. The time shown is when each record was made:\n${rows}`;
 }
 
 export function bankRequest(c: CaseData, receipts: Receipt[], lang: Lang): Doc {
@@ -248,14 +248,20 @@ export function checklist(c: CaseData, receipts: Receipt[], lang: Lang): Doc {
   };
 }
 
-/** Receipts that plausibly match the disputed payment. */
+/** Receipts for the disputed payment: same amount, recorded within 2 days of
+ *  the payment date (or before today if the date is unknown). A receipt made
+ *  after the fact is never attached as proof. */
 export function matchingReceipts(c: CaseData, receipts: Receipt[]) {
-  if (!receipts.length) return [];
-  const byAmount = c.disputed_amount !== null ? receipts.filter((r) => Math.abs(r.amount - (c.disputed_amount as number)) <= 1) : [];
-  if (byAmount.length) return byAmount;
-  if (!c.payment_date) return [];
-  const day = new Date(c.payment_date + "T00:00:00").getTime();
-  return receipts.filter((r) => Math.abs(new Date(r.ts).getTime() - day) <= 2 * 86400000);
+  if (!receipts.length || c.disputed_amount === null) return [];
+  const amount = c.disputed_amount;
+  const sameAmount = receipts.filter((r) => Math.abs(r.amount - amount) <= 1);
+  if (!c.payment_date) {
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    return sameAmount.filter((r) => new Date(r.ts).getTime() < startOfToday.getTime());
+  }
+  const day = new Date(c.payment_date + "T12:00:00").getTime();
+  return sameAmount.filter((r) => Math.abs(new Date(r.ts).getTime() - day) <= 2 * 86400000);
 }
 
 export function readBack(c: CaseData) {

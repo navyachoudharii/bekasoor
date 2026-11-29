@@ -14,13 +14,13 @@ Bekasoor is a voice-first web app for those shopkeepers:
    - a letter to the cyber cell asking for a lien on only the disputed amount,
    - a personal evidence checklist with next steps.
 
-**Suraksha Rasid ("protection receipt")**: after any UPI sale, say one line ("साड़ी, 826 रुपये, मेमो 14"). If a freeze ever comes, the matching receipt attaches itself to the letter as Annexure A.
+**Suraksha Rasid ("protection receipt")**: after any UPI sale, say one line ("साड़ी, 826 रुपये, मेमो 14"). If a freeze ever comes, the matching receipt attaches itself to the letter as Annexure A (only if it has the same amount and was recorded within two days of the payment).
 
 ## Try it
 
 Open the app and tap **"नमूना केस देखें" (Try the sample case)**. It runs entirely on canned data, with no microphone, login or API calls.
 
-Voice input uses the browser's built-in speech recognition (`hi-IN`). That works in Chrome (Android and desktop) and Safari. Every voice step also has a text box.
+Voice input uses the browser's built-in speech recognition (`hi-IN`). That is supported in Chrome and Safari (not yet tested on a real phone). Every voice step also has a text box.
 
 ## Run locally
 
@@ -36,13 +36,13 @@ npx vercel          # first deploy, follow the prompts
 npx vercel --prod
 ```
 
-Optional: set `ANTHROPIC_API_KEY` in the Vercel project's environment variables. With a key, Claude (`claude-opus-5-5`, low effort) extracts the facts from speech. Without one, or if a call fails, a built-in rule-based Hindi/Hinglish extractor takes over, so the app always works.
+Optional: set `ANTHROPIC_API_KEY` in the Vercel project's environment variables. With a key, Claude (`claude-opus-5-5`, low effort) extracts the facts from speech. Without one, or if a call fails, a built-in rule-based Hindi/Hinglish extractor takes over, including in the browser if the server can't be reached.
 
 ## How it's built
 
 - Next.js (App Router), TypeScript, no UI framework.
 - `app/api/extract/route.ts`: fact extraction using structured outputs (zod schema), with a fallback to `lib/rules.ts`.
-- `lib/letters.ts`: fixed letter templates. **The AI only extracts facts and never writes legal text.** The single cited ruling, *Kartik Yogeshwar Chatur v. Union of India* (Bombay HC, Nagpur Bench, 2025:BHC-NAG:12612-DB, Nov 2025), is hard-coded. It is cited as binding for Maharashtra accounts and relied on as persuasive elsewhere.
+- `lib/letters.ts`: fixed letter templates. **The AI only extracts facts and never writes legal text.** The single cited ruling, *Kartik Yogeshwar Chatur v. Union of India*, 2025 SCC OnLine Bom 4778 (Bombay HC, Nagpur Bench, decided 20 Nov 2025), is hard-coded. It is cited as binding for Maharashtra accounts and relied on as persuasive elsewhere.
 - `lib/speech.ts`: browser speech recognition and text-to-speech (no key).
 - Receipts are stored only in the browser (localStorage). The app never asks for an account number; the letters leave it blank to fill in by hand.
 
