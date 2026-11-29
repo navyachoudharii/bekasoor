@@ -87,12 +87,14 @@ export default function Home() {
     if (!next || alreadyAsked.length >= MAX_FOLLOWUPS) {
       setCurrentQ(null);
       setScreen("readback");
+      window.scrollTo(0, 0);
       speak(readBack(c));
       return;
     }
     setCurrentQ(next);
     setAsked([...alreadyAsked, next.key]);
     setScreen("followup");
+    window.scrollTo(0, 0);
     setTyped("");
     speak(next.hi);
   }, []);
@@ -211,18 +213,20 @@ export default function Home() {
       {L.supported ? (
         <>
           <button
-            className={`mic ${L.listening ? "on" : ""}`}
+            className={`mic ${L.listening ? "on" : ""} ${busy ? "busy" : ""}`}
             disabled={busy}
             onClick={() => (L.listening ? L.stop() : L.start(onText))}
-            aria-label={L.listening ? "Stop" : "Speak"}
+            aria-label={L.listening ? "रोकें · Stop" : "बोलें · Speak"}
           >
-            {L.listening ? "■" : "🎤"}
+            {busy ? <span className="spinner" aria-hidden /> : L.listening ? <StopIcon /> : <MicIcon />}
           </button>
-          <p className="mic-label">{busy ? "समझ रहे हैं… (Understanding…)" : L.listening ? "सुन रहे हैं… बोलकर फिर दबाएँ (Listening — tap to finish)" : hint}</p>
+          <p className="mic-label" aria-live="polite">
+            {busy ? "समझ रहे हैं… · Understanding…" : L.listening ? "सुन रहे हैं — बोलकर फिर से दबाएँ · Listening, tap to finish" : hint}
+          </p>
           {L.listening && L.live && <p className="live">“{L.live}”</p>}
         </>
       ) : (
-        <p className="note">इस ब्राउज़र में आवाज़ नहीं चलती — Chrome खोलें या नीचे टाइप करें। (Voice isn&apos;t supported here: use Chrome or type below.)</p>
+        <p className="note">इस ब्राउज़र में आवाज़ नहीं चलती। Chrome खोलें या नीचे टाइप करें। · Voice isn&apos;t supported here: use Chrome or type below.</p>
       )}
       {L.error && <p className="note warn">{L.error}</p>}
       <form
@@ -235,7 +239,13 @@ export default function Home() {
           }
         }}
       >
-        <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="या यहाँ टाइप करें… (or type here)" disabled={busy} />
+        <input
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+          placeholder="या यहाँ टाइप करें · or type here"
+          aria-label="टाइप करें · Type instead"
+          disabled={busy}
+        />
         <button type="submit" disabled={busy || !typed.trim()}>
           भेजें
         </button>
@@ -257,238 +267,467 @@ export default function Home() {
       if (navigator.share) await navigator.share({ title: doc.title, text });
       else {
         await navigator.clipboard.writeText(text);
-        setFlash("कॉपी हो गया (Copied)");
+        setFlash("कॉपी हो गया · Copied");
       }
     } catch {
       /* user cancelled */
     }
   };
 
-  const fieldRows: [string, string][] = [
-    ["नाम · Name", caseData.shopkeeper_name ?? "—"],
-    ["दुकान · Shop", caseData.shop_name ?? "—"],
-    ["बैंक · Bank", [caseData.bank_name, caseData.branch].filter(Boolean).join(", ") || "—"],
-    ["जगह · Place", [caseData.city, caseData.state].filter(Boolean).join(", ") || "—"],
-    ["विवादित रकम · Disputed", caseData.disputed_amount !== null ? `₹${caseData.disputed_amount.toLocaleString("en-IN")}` : "—"],
-    ["तारीख · Date", caseData.payment_date ? fmtDate(caseData.payment_date, "en") : "—"],
-    ["क्या बेचा · Item sold", caseData.item_sold ?? "—"],
-    ["रुकी रकम · Blocked", caseData.balance_stuck !== null ? `₹${caseData.balance_stuck.toLocaleString("en-IN")}` : "—"],
-    ["बिल · Bill", caseData.has_bill === null ? "—" : caseData.has_bill ? "हाँ · Yes" : "नहीं · No"],
+  const money = (n: number | null) => (n !== null ? `₹${n.toLocaleString("en-IN")}` : null);
+  const facts: { hi: string; en: string; value: string | null }[] = [
+    { hi: "बैंक", en: "Bank", value: [caseData.bank_name, caseData.branch].filter(Boolean).join(", ") || null },
+    { hi: "विवादित रकम", en: "Disputed amount", value: money(caseData.disputed_amount) },
+    { hi: "पेमेंट की तारीख", en: "Payment date", value: caseData.payment_date ? fmtDate(caseData.payment_date, "en") : null },
+    { hi: "क्या बेचा", en: "Item sold", value: caseData.item_sold },
+    { hi: "जगह", en: "Place", value: [caseData.city, caseData.state].filter(Boolean).join(", ") || null },
+    { hi: "नाम", en: "Name", value: caseData.shopkeeper_name },
+    { hi: "दुकान", en: "Shop", value: caseData.shop_name },
+    { hi: "रुकी हुई रकम", en: "Total blocked", value: money(caseData.balance_stuck) },
+    { hi: "बिल / रजिस्टर", en: "Bill / register", value: caseData.has_bill === null ? null : caseData.has_bill ? "हाँ · Yes" : "नहीं · No" },
   ];
 
+  const factsPanel = (title: string) => (
+    <aside className="panel facts-panel">
+      <h3 className="panel-title">{title}</h3>
+      <ul className="fact-list">
+        {facts.map((f) => (
+          <li key={f.en} className={f.value ? "got" : ""}>
+            <span className="tick" aria-hidden>
+              {f.value ? "✓" : ""}
+            </span>
+            <span className="fact-label">
+              {f.hi} <small>{f.en}</small>
+            </span>
+            <span className="fact-value">{f.value ?? "—"}</span>
+          </li>
+        ))}
+      </ul>
+    </aside>
+  );
+
+  const stepIndex = screen === "story" ? 0 : screen === "followup" ? 1 : screen === "readback" ? 2 : screen === "docs" ? 3 : -1;
+
   return (
-    <main>
-      <header className="top no-print">
-        <button className="brand" onClick={() => go("home")}>
-          बेकसूर <span>Bekasoor</span>
-        </button>
-        {screen !== "home" && (
-          <button className="ghost" onClick={() => go("home")}>
-            ← होम
+    <>
+      <div className="tricolour" aria-hidden>
+        <span />
+        <span />
+        <span />
+      </div>
+      <header className="site-header no-print">
+        <div className="container header-inner">
+          <button className="brand" onClick={() => go("home")} aria-label="बेकसूर होम · Bekasoor home">
+            <Logo />
+            <span className="brand-text">
+              <b>बेकसूर</b>
+              <small>Bekasoor · फ्रीज़ खाते के लिए मदद</small>
+            </span>
           </button>
-        )}
+          <nav className="nav">
+            <button className={screen === "rasid" ? "on" : ""} onClick={() => go("rasid")}>
+              सुरक्षा रसीद
+            </button>
+            <button onClick={runSample}>नमूना केस</button>
+            <button className="nav-cta" onClick={startStory}>
+              शुरू करें
+            </button>
+          </nav>
+        </div>
       </header>
 
-      {flash && <p className="flash no-print">{flash}</p>}
+      <main className="container main">
+        {flash && <p className="flash no-print">{flash}</p>}
 
-      {screen === "home" && (
-        <section className="stack">
-          <h1>
-            खाता फ्रीज़? <br />
-            <em>आप बेकसूर हैं।</em>
-          </h1>
-          <p className="lead">
-            किसी ग्राहक की धोखाधड़ी वाली UPI पेमेंट से आपका पूरा खाता फ्रीज़ हो गया? बोलकर बताइए, हम बैंक और साइबर सेल के लिए पत्र तैयार कर देंगे।
-            <br />
-            <span className="en">Account frozen over one bad UPI payment? Tell us by voice and get the letters for your bank and the cyber cell.</span>
-          </p>
-          <button className="card primary" onClick={startStory}>
-            <span className="icon">🔒</span>
-            <span>
-              <b>मेरा खाता फ्रीज़ हो गया</b>
-              <small>My account is frozen: start here</small>
-            </span>
-          </button>
-          <button className="card" onClick={() => go("rasid")}>
-            <span className="icon">🧾</span>
-            <span>
-              <b>सुरक्षा रसीद: बिक्री बोलें</b>
-              <small>Protection receipt: log each UPI sale by voice ({receipts.length} saved)</small>
-            </span>
-          </button>
-          <button className="card subtle" onClick={runSample}>
-            <span className="icon">▶</span>
-            <span>
-              <b>नमूना केस देखें</b>
-              <small>Try the sample case (no microphone needed)</small>
-            </span>
-          </button>
-          <p className="fine">
-            Bekasoor आपसे खाता नंबर कभी नहीं माँगता। यह कानूनी सलाह नहीं है, भेजने से पहले हर बात जाँच लें। मुफ़्त कानूनी मदद: ज़िला विधिक सेवा प्राधिकरण (DLSA)।
-            <br />
-            Bekasoor never asks for your account number. Drafting aid, not legal advice. Check every fact before sending. Free legal help: your District Legal Services Authority.
-          </p>
-        </section>
-      )}
+        {stepIndex >= 0 && <Stepper current={stepIndex} />}
 
-      {screen === "rasid" && (
-        <section className="stack">
-          <h2>सुरक्षा रसीद</h2>
-          <p className="lead">
-            हर UPI बिक्री के बाद एक लाइन बोलें। अगर कभी खाता फ्रीज़ हुआ, तो यह सबूत अपने आप पत्र के साथ जुड़ जाएगा।
-            <br />
-            <span className="en">After each UPI sale, say one line. If your account is ever frozen, this proof attaches itself to your letter.</span>
-          </p>
-          {!pendingReceipt && mic(onReceiptText, "बोलें: “साड़ी, 826 रुपये, मेमो 14”")}
-          {pendingReceipt && (
-            <div className="confirm">
-              <p>
-                <b>{pendingReceipt.item ?? "?"}</b> · {pendingReceipt.amount ? `₹${pendingReceipt.amount.toLocaleString("en-IN")}` : "रकम नहीं मिली (no amount)"}
-                {pendingReceipt.memo && ` · मेमो ${pendingReceipt.memo}`}
-              </p>
-              <p className="live">“{pendingReceipt.spoken}”</p>
-              <div className="row">
-                <button className="btn" onClick={savePending} disabled={!pendingReceipt.amount}>
-                  ✅ सेव करें
-                </button>
-                <button className="btn ghost" onClick={() => setPendingReceipt(null)}>
-                  दोबारा बोलें
+        {screen === "home" && (
+          <>
+            <section className="hero">
+              <div className="hero-copy">
+                <p className="eyebrow">ईमानदार दुकानदारों के लिए · For honest shopkeepers</p>
+                <h1>
+                  खाता फ्रीज़ हो गया?
+                  <br />
+                  <span className="accent">आप बेकसूर हैं।</span>
+                </h1>
+                <p className="lead">
+                  किसी ग्राहक की धोखाधड़ी वाली UPI पेमेंट की वजह से पूरा खाता बंद हो गया? हिंदी में बोलकर बताइए। कुछ ही मिनट में बैंक और साइबर सेल के लिए पत्र तैयार।
+                </p>
+                <p className="lead-en">
+                  Your whole account frozen over one bad UPI payment? Explain it by voice in Hindi and get ready-to-send letters for your bank and the cyber cell in minutes.
+                </p>
+                <div className="cta-row">
+                  <button className="btn-primary xl" onClick={startStory}>
+                    <MicIcon />
+                    <span>
+                      बोलकर शुरू करें
+                      <small>Start by voice</small>
+                    </span>
+                  </button>
+                  <button className="btn-outline xl" onClick={runSample}>
+                    <span>
+                      नमूना केस देखें
+                      <small>Try the sample case</small>
+                    </span>
+                  </button>
+                </div>
+                <ul className="trust">
+                  <li>
+                    <b>खाता नंबर नहीं माँगते</b>
+                    <span>Never asks your account number</span>
+                  </li>
+                  <li>
+                    <b>हिंदी में बोलें</b>
+                    <span>Speak in Hindi or Hinglish</span>
+                  </li>
+                  <li>
+                    <b>पूरी तरह मुफ़्त</b>
+                    <span>Completely free</span>
+                  </li>
+                </ul>
+              </div>
+
+              <div className="hero-side">
+                <div className="rights-card">
+                  <p className="rights-kicker">आपका अधिकार · Your right</p>
+                  <p className="rights-main">पूरा खाता नहीं — सिर्फ़ विवादित रकम रोकी जा सकती है।</p>
+                  <p className="rights-en">Only the disputed amount should be held, not your whole account.</p>
+                  <p className="rights-cite">
+                    बॉम्बे हाईकोर्ट (नागपुर बेंच), <i>Kartik Yogeshwar Chatur v. Union of India</i>, 20 नवंबर 2025
+                  </p>
+                </div>
+                <button className="rasid-card" onClick={() => go("rasid")}>
+                  <span className="rasid-icon" aria-hidden>
+                    <ReceiptIcon />
+                  </span>
+                  <span>
+                    <b>सुरक्षा रसीद</b>
+                    <span>हर UPI बिक्री के बाद एक लाइन बोलें, सबूत पहले से तैयार रहेगा।</span>
+                    <small>Protection receipt: log each UPI sale by voice · {receipts.length} saved</small>
+                  </span>
                 </button>
               </div>
-            </div>
-          )}
-          <h3>सेव की गई रसीदें · Saved ({receipts.length})</h3>
-          <ul className="receipts">
-            {receipts.map((r) => (
-              <li key={r.id}>
-                <div>
-                  <b>₹{r.amount.toLocaleString("en-IN")}</b> · {r.item}
-                  {r.memo ? ` · memo ${r.memo}` : ""}
-                  <small>{new Date(r.ts).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</small>
-                </div>
-                <button className="x" aria-label="Delete" onClick={() => saveReceipts(receipts.filter((x) => x.id !== r.id))}>
-                  ✕
-                </button>
-              </li>
-            ))}
-            {!receipts.length && <li className="empty">अभी कोई रसीद नहीं। (No receipts yet.)</li>}
-          </ul>
-        </section>
-      )}
+            </section>
 
-      {screen === "story" && (
-        <section className="stack">
-          <p className="step">कदम 1 / 3 · Step 1 of 3</p>
-          <h2>क्या हुआ? बोलकर बताइए</h2>
-          <p className="lead">
-            कौन सा बैंक, कितने रुपये की पेमेंट, आपने क्या बेचा था, दुकान कहाँ है।
-            <br />
-            <span className="en">Which bank, how much the payment was, what you sold, where your shop is.</span>
-          </p>
-          {mic(onStory, "माइक दबाकर बोलें (Tap and speak)")}
-        </section>
-      )}
+            <section className="how">
+              <h2 className="section-title">
+                कैसे काम करता है <small>How it works</small>
+              </h2>
+              <ol className="how-steps">
+                <li>
+                  <span className="num">1</span>
+                  <b>बोलकर बताइए</b>
+                  <span>क्या हुआ, कौन सा बैंक, कितनी रकम।</span>
+                  <small>Tell what happened</small>
+                </li>
+                <li>
+                  <span className="num">2</span>
+                  <b>कुछ सवालों के जवाब</b>
+                  <span>जो छूट गया, वो हम पूछ लेंगे।</span>
+                  <small>Answer a few questions</small>
+                </li>
+                <li>
+                  <span className="num">3</span>
+                  <b>जाँचें और सुधारें</b>
+                  <span>हम पढ़कर सुनाएँगे, आप बोलकर सुधारें।</span>
+                  <small>Check and correct</small>
+                </li>
+                <li>
+                  <span className="num">4</span>
+                  <b>पत्र पाएँ</b>
+                  <span>बैंक और साइबर सेल के लिए, हिंदी और अंग्रेज़ी में।</span>
+                  <small>Get your letters</small>
+                </li>
+              </ol>
+            </section>
 
-      {screen === "followup" && currentQ && (
-        <section className="stack">
-          <p className="step">
-            कदम 2 / 3 · सवाल {asked.length} / {Math.min(MAX_FOLLOWUPS, asked.length + missingFollowups(caseData).filter((q) => !asked.includes(q.key)).length)}
-          </p>
-          <h2>{currentQ.hi}</h2>
-          <p className="en">{currentQ.en}</p>
-          <button className="ghost small" onClick={() => speak(currentQ.hi)}>
-            🔊 फिर सुनें
-          </button>
-          {mic(onAnswer, "जवाब बोलें (Speak your answer)")}
-          <button className="ghost" onClick={skipQuestion} disabled={busy}>
-            नहीं पता · छोड़ें (Skip)
-          </button>
-        </section>
-      )}
+            <section className="facts-strip">
+              <div>
+                <b>36,000+</b>
+                <span>खाते, एक ही फरीदाबाद केस में फ्लैग या फ्रीज़ हुए (प्रेस रिपोर्ट)</span>
+                <small>accounts reportedly flagged or frozen in one Faridabad case</small>
+              </div>
+              <div>
+                <b>₹826</b>
+                <span>की एक पेमेंट पर एक दुकानदार का पूरा खाता फ्रीज़</span>
+                <small>one payment that froze a shopkeeper&apos;s entire account</small>
+              </div>
+              <div>
+                <b>1 जुलाई 2027</b>
+                <span>से RBI के नए नियम लागू होंगे — मदद आज चाहिए</span>
+                <small>when RBI&apos;s new rules take effect; the pain is now</small>
+              </div>
+            </section>
+          </>
+        )}
 
-      {screen === "readback" && (
-        <section className="stack">
-          <p className="step">कदम 3 / 3 · जाँचें (Check)</p>
-          <h2>क्या यह सही है?</h2>
-          {story && <p className="live">“{story}”</p>}
-          <table className="facts">
-            <tbody>
-              {fieldRows.map(([k, val]) => (
-                <tr key={k}>
-                  <th>{k}</th>
-                  <td>{val}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {source && (
-            <p className="fine">
-              {source === "claude" ? "AI ने समझा (understood by AI)" : source === "rules" ? "ऑफ़लाइन तरीके से समझा (understood offline)" : "नमूना केस (sample case)"}
-            </p>
-          )}
-          <button className="ghost small" onClick={() => speak(readBack(caseData))}>
-            🔊 फिर सुनें (Hear again)
-          </button>
-          <button className="btn big" onClick={() => go("docs")}>
-            ✅ हाँ, सही है · पत्र बनाएँ
-          </button>
-          <p className="mic-label">गलत है? सुधार बोलें, जैसे “नहीं, 862 था” (Wrong? Say the correction)</p>
-          {mic(onCorrection, "सुधार बोलें (Speak the correction)")}
-        </section>
-      )}
-
-      {screen === "docs" && (
-        <section className="stack wide">
-          <div className="no-print">
-            <h2>आपके पत्र तैयार हैं</h2>
-            <p className="lead en">Your documents are ready. Fill in the blanks (account number, mobile) by hand before you send them.</p>
-            {matched.length > 0 && (
-              <p className="badge">
-                🧾 {matched.length} सुरक्षा रसीद अपने आप जुड़ गई · {matched.length} protection receipt attached automatically
+        {screen === "rasid" && (
+          <section className="two-col">
+            <div className="panel">
+              <p className="kicker">सुरक्षा रसीद · Protection receipt</p>
+              <h2>हर UPI बिक्री के बाद एक लाइन बोलें</h2>
+              <p className="sub">
+                अगर कभी खाता फ्रीज़ हुआ, तो उसी रकम की रसीद अपने आप पत्र के साथ जुड़ जाएगी।
+                <br />
+                <span className="en">If your account is ever frozen, the matching receipt attaches itself to your letter.</span>
               </p>
-            )}
-            <div className="tabs">
-              <button className={tab === "bank" ? "on" : ""} onClick={() => setTab("bank")}>
-                बैंक पत्र
+              {!pendingReceipt && mic(onReceiptText, "बोलें: “साड़ी, 826 रुपये, मेमो 14”")}
+              {pendingReceipt && (
+                <div className="confirm">
+                  <p className="confirm-main">
+                    <b>{pendingReceipt.amount ? `₹${pendingReceipt.amount.toLocaleString("en-IN")}` : "रकम नहीं मिली · no amount"}</b>
+                    <span>
+                      {pendingReceipt.item ?? "?"}
+                      {pendingReceipt.memo && ` · मेमो ${pendingReceipt.memo}`}
+                    </span>
+                  </p>
+                  <p className="live">“{pendingReceipt.spoken}”</p>
+                  <div className="row">
+                    <button className="btn-green" onClick={savePending} disabled={!pendingReceipt.amount}>
+                      सेव करें · Save
+                    </button>
+                    <button className="btn-outline" onClick={() => setPendingReceipt(null)}>
+                      दोबारा बोलें · Retry
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+            <aside className="panel">
+              <h3 className="panel-title">
+                सेव की गई रसीदें <small>Saved receipts ({receipts.length})</small>
+              </h3>
+              <ul className="receipts">
+                {receipts.map((r) => (
+                  <li key={r.id}>
+                    <div>
+                      <b>₹{r.amount.toLocaleString("en-IN")}</b>
+                      <span>
+                        {r.item}
+                        {r.memo ? ` · memo ${r.memo}` : ""}
+                      </span>
+                      <small>{new Date(r.ts).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</small>
+                    </div>
+                    <button className="x" aria-label="हटाएँ · Delete" onClick={() => saveReceipts(receipts.filter((x) => x.id !== r.id))}>
+                      ✕
+                    </button>
+                  </li>
+                ))}
+                {!receipts.length && <li className="empty">अभी कोई रसीद नहीं · No receipts yet</li>}
+              </ul>
+            </aside>
+          </section>
+        )}
+
+        {screen === "story" && (
+          <section className="two-col">
+            <div className="panel">
+              <p className="kicker">चरण 1 · Step 1</p>
+              <h2>क्या हुआ? बोलकर बताइए</h2>
+              <p className="sub">
+                कौन सा बैंक, कितने रुपये की पेमेंट, आपने क्या बेचा था, और दुकान कहाँ है।
+                <br />
+                <span className="en">Which bank, how much the payment was, what you sold, and where your shop is.</span>
+              </p>
+              {mic(onStory, "माइक दबाकर बोलें · Tap the mic and speak")}
+            </div>
+            {factsPanel("हम क्या समझे · What we've understood")}
+          </section>
+        )}
+
+        {screen === "followup" && currentQ && (
+          <section className="two-col">
+            <div className="panel">
+              <p className="kicker">
+                सवाल {asked.length} · Question {asked.length}
+              </p>
+              <h2>{currentQ.hi}</h2>
+              <p className="sub en">{currentQ.en}</p>
+              <button className="link-btn" onClick={() => speak(currentQ.hi)}>
+                🔊 फिर सुनें · Hear again
               </button>
-              <button className={tab === "cell" ? "on" : ""} onClick={() => setTab("cell")}>
-                साइबर सेल पत्र
-              </button>
-              <button className={tab === "check" ? "on" : ""} onClick={() => setTab("check")}>
-                चेकलिस्ट
+              {mic(onAnswer, "जवाब बोलें · Speak your answer")}
+              <button className="link-btn center" onClick={skipQuestion} disabled={busy}>
+                नहीं पता — छोड़ें · Don&apos;t know, skip
               </button>
             </div>
-            <div className="row">
-              <div className="seg">
-                <button className={lang === "en" ? "on" : ""} onClick={() => setLang("en")}>
-                  English
-                </button>
+            {factsPanel("हम क्या समझे · What we've understood")}
+          </section>
+        )}
+
+        {screen === "readback" && (
+          <section className="two-col readback">
+            <div className="panel">
+              <p className="kicker">चरण 3 · Step 3</p>
+              <h2>क्या यह जानकारी सही है?</h2>
+              <p className="sub en">Is this correct? We&apos;ve read it out loud as well.</p>
+              <dl className="fact-grid">
+                {facts.map((f) => (
+                  <div key={f.en} className={f.value ? "" : "missing"}>
+                    <dt>
+                      {f.hi} <small>{f.en}</small>
+                    </dt>
+                    <dd>{f.value ?? "—"}</dd>
+                  </div>
+                ))}
+              </dl>
+              {story && (
+                <details className="story">
+                  <summary>आपने जो बोला · What you said</summary>
+                  <p>“{story}”</p>
+                </details>
+              )}
+              {source && (
+                <p className="fine">
+                  {source === "claude" ? "AI ने समझा · Understood by AI" : source === "rules" ? "ऑफ़लाइन तरीके से समझा · Understood offline" : "नमूना केस · Sample case"}
+                </p>
+              )}
+            </div>
+            <aside className="panel confirm-panel">
+              <button className="btn-green xl block" onClick={() => go("docs")}>
+                हाँ, सही है — पत्र बनाएँ
+                <small>Yes, correct: make my letters</small>
+              </button>
+              <button className="link-btn center" onClick={() => speak(readBack(caseData))}>
+                🔊 फिर सुनें · Hear again
+              </button>
+              <div className="divider">
+                <span>गलत है? · Something wrong?</span>
+              </div>
+              {mic(onCorrection, "सुधार बोलें, जैसे “नहीं, 862 था” · Say the correction")}
+            </aside>
+          </section>
+        )}
+
+        {screen === "docs" && (
+          <section className="docs-layout">
+            <aside className="docs-side no-print">
+              <p className="kicker">चरण 4 · Step 4</p>
+              <h2>आपके पत्र तैयार हैं</h2>
+              <p className="sub en">Fill in the blanks (account number, mobile) by hand, then print or share.</p>
+              {matched.length > 0 && (
+                <p className="badge">
+                  ✓ {matched.length} सुरक्षा रसीद अपने आप जुड़ गई
+                  <small>{matched.length} protection receipt attached as Annexure A</small>
+                </p>
+              )}
+              <div className="doc-tabs" role="tablist">
+                {(
+                  [
+                    ["bank", "बैंक को पत्र", "Request to your bank"],
+                    ["cell", "साइबर सेल को पत्र", "Letter to the cyber cell"],
+                    ["check", "चेकलिस्ट", "Evidence & next steps"],
+                  ] as const
+                ).map(([k, hi, en]) => (
+                  <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>
+                    <b>{hi}</b>
+                    <small>{en}</small>
+                  </button>
+                ))}
+              </div>
+              <div className="seg" role="group" aria-label="भाषा · Language">
                 <button className={lang === "hi" ? "on" : ""} onClick={() => setLang("hi")}>
                   हिंदी
                 </button>
+                <button className={lang === "en" ? "on" : ""} onClick={() => setLang("en")}>
+                  English
+                </button>
               </div>
-              <button className="btn" onClick={() => window.print()}>
-                🖨 PDF / Print
-              </button>
-              <button className="btn ghost" onClick={shareDoc}>
-                📤 शेयर
-              </button>
-            </div>
-          </div>
-          <article className="letter">
-            <h3>{doc.title}</h3>
-            <div className="body">{doc.body}</div>
-            <p className="disclaimer">
-              {lang === "hi"
-                ? "Bekasoor से तैयार किया गया मसौदा। यह कानूनी सलाह नहीं है। भेजने से पहले हर तथ्य जाँच लें।"
-                : "Draft prepared with Bekasoor. Not legal advice. Check every fact before sending."}
-            </p>
-          </article>
-          <button className="ghost no-print" onClick={() => go("readback")}>
-            ← जानकारी बदलें (Edit details)
-          </button>
-        </section>
-      )}
-    </main>
+              <div className="doc-actions">
+                <button className="btn-primary block" onClick={() => window.print()}>
+                  PDF / प्रिंट करें
+                </button>
+                <button className="btn-outline block" onClick={shareDoc}>
+                  शेयर करें · Share
+                </button>
+                <button className="link-btn" onClick={() => go("readback")}>
+                  ← जानकारी बदलें · Edit details
+                </button>
+              </div>
+            </aside>
+            <article className="letter">
+              <p className="letter-title">{doc.title}</p>
+              <div className="body">{doc.body}</div>
+              <p className="disclaimer">
+                {lang === "hi"
+                  ? "Bekasoor से तैयार किया गया मसौदा। यह कानूनी सलाह नहीं है। भेजने से पहले हर तथ्य जाँच लें।"
+                  : "Draft prepared with Bekasoor. Not legal advice. Check every fact before sending."}
+              </p>
+            </article>
+          </section>
+        )}
+      </main>
+
+      <footer className="site-footer no-print">
+        <div className="container footer-inner">
+          <p>
+            <b>बेकसूर एक स्वतंत्र, मुफ़्त टूल है। यह कोई सरकारी सेवा नहीं है और कानूनी सलाह नहीं देता।</b> भेजने से पहले हर बात जाँच लें। मुफ़्त कानूनी मदद के लिए अपने ज़िला विधिक सेवा प्राधिकरण (DLSA) से संपर्क करें।
+          </p>
+          <p className="en">
+            Bekasoor is an independent, free tool. It is not a government service and does not give legal advice. Check every fact before sending. For free legal help, contact your District Legal Services Authority.
+          </p>
+        </div>
+      </footer>
+    </>
+  );
+}
+
+const STEPS = [
+  ["बताइए", "Speak"],
+  ["सवाल", "Questions"],
+  ["जाँचें", "Check"],
+  ["पत्र", "Letters"],
+] as const;
+
+function Stepper({ current }: { current: number }) {
+  return (
+    <ol className="stepper no-print" aria-label="प्रगति · Progress">
+      {STEPS.map(([hi, en], i) => (
+        <li key={en} className={i < current ? "done" : i === current ? "now" : ""} aria-current={i === current ? "step" : undefined}>
+          <span className="dot">{i < current ? "✓" : i + 1}</span>
+          <span className="lbl">
+            {hi}
+            <small>{en}</small>
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Logo() {
+  return (
+    <svg className="logo" viewBox="0 0 40 44" aria-hidden>
+      <path d="M20 2 37 8v13c0 10.5-7.2 18.6-17 21C10.2 39.6 3 31.5 3 21V8L20 2Z" fill="#0f2a52" />
+      <path d="M20 2 37 8v4H3V8L20 2Z" fill="#e8731a" />
+      <path d="m12.5 23.5 5 5 10-11" fill="none" stroke="#fff" strokeWidth="3.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function MicIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="icon" aria-hidden>
+      <rect x="8.5" y="2.5" width="7" height="12" rx="3.5" fill="currentColor" />
+      <path d="M5 11a7 7 0 0 0 14 0M12 18v3.5M8.5 21.5h7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function StopIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="icon" aria-hidden>
+      <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" />
+    </svg>
+  );
+}
+
+function ReceiptIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="icon" aria-hidden>
+      <path d="M6 2.5h12v19l-2-1.4-2 1.4-2-1.4-2 1.4-2-1.4-2 1.4v-19Z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+      <path d="M9 8h6M9 11.5h6M9 15h4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
   );
 }
