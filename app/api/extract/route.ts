@@ -21,6 +21,8 @@ const CaseSchema = z.object({
   balance_stuck: z.number().nullable(),
   complaint_number: nStr,
   cyber_cell: nStr,
+  officer_contact: nStr,
+  hold_amount: z.number().nullable(),
   has_bill: z.boolean().nullable(),
   has_register: z.boolean().nullable(),
   has_cctv: z.boolean().nullable(),
@@ -45,7 +47,8 @@ Return every field. Rules:
 - shopkeeper_name and shop_name: as spoken, transliterated to English letters.
 - has_bill / has_register / has_cctv: true or false only if the speaker said so.
 - If CURRENT FACTS are given, the new text adds to or corrects them: return the full updated set, keeping current facts the new text does not change. If the speaker corrects a value ("nahi, 862 tha" = "no, it was 862"), use the corrected value.
-- If a QUESTION is given, the text is the answer to that question.`;
+- If a QUESTION is given, the text is the answer to that question.
+- complaint_number: the NCRP complaint / acknowledgement number (usually a long number). cyber_cell: the cyber cell or police station that asked for the freeze, with its city or state if said. officer_contact: the investigating officer's name and/or phone number. hold_amount: the rupee amount the bank says is on hold.`;
 
 const RECEIPT_SYSTEM = `You turn a shopkeeper's one-line spoken sale note (Hindi, Hinglish or English) into a sale record.
 item: short English phrase for what was sold. amount: rupees as a number. memo: bill / cash memo number if said, else null. Use null for anything not said.`;
@@ -92,7 +95,9 @@ export async function POST(req: Request) {
   }
 
   const today = new Date(body.today || Date.now());
-  const question = body.askedField ? FOLLOWUPS.find((q) => q.key === body.askedField)?.en : null;
+  const question = body.askedField === "complaint_number"
+    ? "What did the bank tell you on the phone: the complaint number, which cyber cell or police station, the officer's contact, and how much is on hold?"
+    : body.askedField ? FOLLOWUPS.find((q) => q.key === body.askedField)?.en : null;
   if (client) {
     try {
       const prompt = [

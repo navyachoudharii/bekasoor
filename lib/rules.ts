@@ -300,6 +300,19 @@ export function rulesExtract(rawText: string, today: Date, askedField?: FieldKey
       out.bank_name = clean;
     } else if (askedField === "city" && !out.city && !out.state && clean) {
       out.city = clean;
+    } else if (askedField === "complaint_number") {
+      // What the bank said on the phone: phone number, complaint number, cyber cell, amount on hold.
+      const phone = clean.match(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}/);
+      if (phone) out.officer_contact = phone[0].replace(/[\s-]/g, "");
+      const officer = clean.match(/(?:officer|अधिकारी|इंस्पेक्टर|inspector|si|एसआई|sir|साहब)\s+([\p{L}\p{M}]+(?:\s+[\p{L}\p{M}]+)?)/iu);
+      if (officer) out.officer_contact = [officer[1], out.officer_contact].filter(Boolean).join(", ");
+      const rest = phone ? clean.replace(phone[0], " ") : clean;
+      const ack = rest.match(/\d{8,}/);
+      if (ack) out.complaint_number = ack[0];
+      const cell = clean.match(/([\p{L}\p{M}]+(?:\s+[\p{L}\p{M}]+){0,2})\s+(?:का\s+|की\s+|ka\s+|ki\s+)?(?:साइबर\s*सेल|साइबर\s*थाना|साइबर\s*पुलिस|cyber\s*cell|cyber\s*police|थाना|police\s*station)/iu);
+      if (cell) out.cyber_cell = cell[0].trim();
+      const held = findAmounts(rest).find((a) => a.rupee);
+      if (held) out.hold_amount = held.value;
     }
     // Keep only the fields this question is about, so a shop called
     // "Lakshmi Saree Centre" doesn't overwrite what was sold.
@@ -312,6 +325,7 @@ export function rulesExtract(rawText: string, today: Date, askedField?: FieldKey
       payment_date: ["payment_date"],
       branch: ["branch", "bank_name", "city", "state"],
       has_bill: ["has_bill", "has_register", "has_cctv"],
+      complaint_number: ["complaint_number", "cyber_cell", "officer_contact", "hold_amount"],
     };
     const keep = related[askedField] ?? [askedField];
     for (const k of Object.keys(out) as FieldKey[]) if (!keep.includes(k)) delete out[k];

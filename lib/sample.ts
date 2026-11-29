@@ -26,6 +26,8 @@ export function sampleCase(): CaseData {
     balance_stuck: 140000,
     complaint_number: null,
     cyber_cell: null,
+    officer_contact: null,
+    hold_amount: null,
     has_bill: true,
     has_register: null,
     has_cctv: null,

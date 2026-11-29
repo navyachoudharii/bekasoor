@@ -73,6 +73,15 @@ function annexure(receipts: Receipt[], lang: Lang) {
     : `\n\n──────────\nAnnexure A: Suraksha Rasid\nThese sale records were spoken into the Bekasoor app. The time shown is when each record was made:\n${rows}`;
 }
 
+/** What the bank said on the phone, as one sentence (empty if the call step was skipped). */
+function callLine(c: CaseData, lang: Lang) {
+  if (!c.hold_amount && !c.cyber_cell && !c.complaint_number) return "";
+  if (lang === "hi") {
+    return `\n\nफ़ोन पर बैंक ने मुझे बताया कि ${c.cyber_cell ? `${c.cyber_cell} के कहने पर ` : ""}${c.hold_amount ? `${inr(c.hold_amount)} पर रोक लगी है` : "रोक लगी है"}${c.complaint_number ? ` (शिकायत नंबर ${c.complaint_number})` : ""}।`;
+  }
+  return `\n\nOn the phone, the bank told me that ${c.hold_amount ? `${inr(c.hold_amount)} is on hold` : "the hold was placed"}${c.cyber_cell ? ` at the request of ${c.cyber_cell}` : ""}${c.complaint_number ? ` (complaint no. ${c.complaint_number})` : ""}.`;
+}
+
 export function bankRequest(c: CaseData, receipts: Receipt[], lang: Lang): Doc {
   const encl = numbered(enclosures(c, receipts, lang));
   if (lang === "hi") {
@@ -91,7 +100,7 @@ ${v(c.bank_name)}, ${v(c.branch)} शाखा, ${v(c.city)}
 
 महोदय/महोदया,
 
-मेरे उपरोक्त खाते पर रोक लगा दी गई है। मेरी जानकारी के अनुसार, यह ${fmtDate(c.payment_date, "hi")} को मिली ${inr(c.disputed_amount)} की UPI पेमेंट से जुड़ा है, जो मेरी दुकान पर ${item(c, "hi")} की सामान्य बिक्री के बदले मिली थी। मुझे इस बात की कोई जानकारी नहीं थी कि यह पैसा किसी धोखाधड़ी से जुड़ा हो सकता है।
+मेरे उपरोक्त खाते पर रोक लगा दी गई है। मेरी जानकारी के अनुसार, यह ${fmtDate(c.payment_date, "hi")} को मिली ${inr(c.disputed_amount)} की UPI पेमेंट से जुड़ा है, जो मेरी दुकान पर ${item(c, "hi")} की सामान्य बिक्री के बदले मिली थी। मुझे इस बात की कोई जानकारी नहीं थी कि यह पैसा किसी धोखाधड़ी से जुड़ा हो सकता है।${callLine(c, "hi")}
 
 आपसे निवेदन है कि:
 1. मुझे लिखित में इस रोक की जानकारी दें: NCRP शिकायत / एक्नॉलेजमेंट नंबर, किस साइबर सेल या थाने ने रोक लगवाई, जाँच अधिकारी का संपर्क, और रोकी गई सटीक रकम।
@@ -124,7 +133,7 @@ Account number: ${BLANK}
 
 Sir/Madam,
 
-My above account has been debit-frozen. As far as I know, this relates to a UPI payment of ${inr(c.disputed_amount)} received on ${fmtDate(c.payment_date, "en")} for the sale of ${v(c.item_sold)} at my shop in the ordinary course of business. I had no knowledge that this money might be linked to any fraud.
+My above account has been debit-frozen. As far as I know, this relates to a UPI payment of ${inr(c.disputed_amount)} received on ${fmtDate(c.payment_date, "en")} for the sale of ${v(c.item_sold)} at my shop in the ordinary course of business. I had no knowledge that this money might be linked to any fraud.${callLine(c, "en")}
 
 I request you to kindly:
 1. Give me in writing the details of the hold: the NCRP complaint / acknowledgement number, the cyber cell or police station that requested it, the investigating officer's contact details, and the exact amount under hold.
@@ -151,7 +160,7 @@ export function cyberCellLetter(c: CaseData, receipts: Receipt[], lang: Lang): D
       title: "साइबर सेल को पत्र",
       body: `सेवा में,
 जाँच अधिकारी / पुलिस अधीक्षक (साइबर सेल),
-${cell}
+${cell}${c.officer_contact ? `\nध्यान दें: ${c.officer_contact}` : ""}
 
 दिनांक: ${today("hi")}
 
@@ -162,7 +171,7 @@ ${cell}
 
 मैं ${v(c.shopkeeper_name)}, ${v(c.city)}, ${v(c.state)} में ${v(c.shop_name)} चलाता/चलाती हूँ। ${fmtDate(c.payment_date, "hi")} को मुझे अपनी दुकान पर ${item(c, "hi")} की बिक्री के बदले UPI से ${inr(c.disputed_amount)} मिले। यह एक सामान्य बिक्री थी। उस बिक्री के अलावा पेमेंट करने वाले व्यक्ति से मेरा कोई संबंध नहीं है, और मुझे नहीं पता था कि यह पैसा किसी धोखाधड़ी से जुड़ा हो सकता है।
 
-इसके कारण ${v(c.bank_name)} में मेरा पूरा खाता फ्रीज़ कर दिया गया है, जबकि विवादित रकम केवल ${inr(c.disputed_amount)} है।${c.balance_stuck ? ` अभी कुल ${inr(c.balance_stuck)} रुके हुए हैं।` : ""}
+इसके कारण ${v(c.bank_name)} में मेरा पूरा खाता फ्रीज़ कर दिया गया है, जबकि विवादित रकम केवल ${inr(c.disputed_amount)} है।${c.balance_stuck ? ` अभी कुल ${inr(c.balance_stuck)} रुके हुए हैं।` : ""}${callLine(c, "hi")}
 
 ${rulingPara(c, "hi")}
 
@@ -185,7 +194,7 @@ ${encl}${annexure(receipts, "hi")}`,
     title: "Letter to the cyber cell",
     body: `To,
 The Investigating Officer / Superintendent of Police (Cyber Cell),
-${cell}
+${cell}${c.officer_contact ? `\nAttention: ${c.officer_contact}` : ""}
 
 Date: ${today("en")}
 
@@ -196,7 +205,7 @@ Sir/Madam,
 
 I, ${v(c.shopkeeper_name)}, run ${v(c.shop_name)} in ${v(c.city)}, ${v(c.state)}. On ${fmtDate(c.payment_date, "en")} I received ${inr(c.disputed_amount)} through UPI as payment for ${v(c.item_sold)} sold at my shop. This was an ordinary sale. I have no connection with the person who made the payment beyond that sale, and I had no knowledge that the money might be linked to any fraud.
 
-As a result, my entire account with ${v(c.bank_name)} has been debit-frozen, although the disputed amount is only ${inr(c.disputed_amount)}.${c.balance_stuck ? ` A total of ${inr(c.balance_stuck)} is currently blocked.` : ""}
+As a result, my entire account with ${v(c.bank_name)} has been debit-frozen, although the disputed amount is only ${inr(c.disputed_amount)}.${c.balance_stuck ? ` A total of ${inr(c.balance_stuck)} is currently blocked.` : ""}${callLine(c, "en")}
 
 ${rulingPara(c, "en")}
 

@@ -15,7 +15,38 @@ import { bankRequest, checklist, cyberCellLetter, matchingReceipts, readBack, fm
 import { SAMPLE_STORY, sampleCase, sampleReceipt } from "@/lib/sample";
 import { rulesExtract, rulesReceipt, findAmount } from "@/lib/rules";
 
-type Screen = "home" | "rasid" | "story" | "followup" | "readback" | "docs";
+type Screen = "home" | "rasid" | "story" | "followup" | "readback" | "call" | "docs" | "track";
+const CASE_STORE = "bekasoor.case.v1";
+
+/** What happens after the letters: each step's date (YYYY-MM-DD) once done. */
+type Progress = {
+  called: string | null;
+  bankLetter: string | null;
+  grievanceId: string | null;
+  cellLetter: string | null;
+  noc: string | null;
+  released: string | null;
+};
+const emptyProgress = (): Progress => ({ called: null, bankLetter: null, grievanceId: null, cellLetter: null, noc: null, released: null });
+type SavedCase = { caseData: CaseData; progress: Progress; savedAt: string };
+
+function loadCase(): SavedCase | null {
+  try {
+    const raw = localStorage.getItem(CASE_STORE);
+    return raw ? (JSON.parse(raw) as SavedCase) : null;
+  } catch {
+    return null;
+  }
+}
+function storeCase(c: SavedCase | null) {
+  try {
+    if (c) localStorage.setItem(CASE_STORE, JSON.stringify(c));
+    else localStorage.removeItem(CASE_STORE);
+  } catch {
+    /* storage blocked: the app still works for this visit */
+  }
+}
+const todayIso = () => new Date().toISOString().slice(0, 10);
 const STORE = "bekasoor.receipts.v1";
 const YES_ONLY = /^\s*(haan|han|ha|yes|ji|ji haan|sahi|sahi hai|haan sahi hai|हाँ|हां|जी|जी हाँ|सही|सही है|हाँ सही है|हां सही है|बिल्कुल)\s*[।.!]?\s*$/i;
 
@@ -65,6 +96,34 @@ const EDIT_FIELDS: EditField[] = [
   { key: "cyber_cell", hi: "साइबर सेल / थाना", en: "Cyber cell / police station", kind: "text", optional: true },
 ];
 
+const CALL_FIELDS: { key: FieldKey; hi: string; en: string; placeholder?: string }[] = [
+  { key: "complaint_number", hi: "शिकायत / एक्नॉलेजमेंट नंबर", en: "NCRP complaint no.", placeholder: "31411250098765" },
+  { key: "cyber_cell", hi: "साइबर सेल / थाना", en: "Cyber cell / police station", placeholder: "Faridabad Cyber Police Station" },
+  { key: "officer_contact", hi: "जाँच अधिकारी का नाम / नंबर", en: "Investigating officer", placeholder: "SI Rakesh Kumar, 98765 43210" },
+  { key: "hold_amount", hi: "कितनी रकम पर रोक है", en: "Amount on hold (₹)", placeholder: "1,40,000" },
+];
+
+const TRACK_STEPS: { key: keyof Progress; hi: string; en: string; detail: string }[] = [
+  { key: "called", hi: "बैंक को कॉल किया", en: "Called the bank", detail: "शिकायत नंबर, साइबर सेल और रोकी गई रकम पूछी। · Asked for the complaint number, cyber cell and amount on hold." },
+  { key: "bankLetter", hi: "बैंक को पत्र दिया", en: "Gave the letter to the bank", detail: "ब्रांच में जमा करें और मुहर लगी रिसीविंग कॉपी लें। · Hand it in at the branch and keep a stamped receiving copy." },
+  { key: "grievanceId", hi: "GRM शिकायत ID मिली", en: "Got the grievance ID", detail: "बैंक आपकी ओर से नेशनल साइबर क्राइम पोर्टल के शिकायत निवारण मॉड्यूल पर शिकायत दर्ज करता है। · The bank files your grievance on the national cyber-crime portal's Grievance Redressal Module." },
+  { key: "cellLetter", hi: "साइबर सेल को पत्र भेजा", en: "Sent the cyber cell letter", detail: "ईमेल या डाक से, बिक्री के सबूत के साथ। · By email or post, with proof of the sale." },
+  { key: "noc", hi: "साइबर सेल ने मंज़ूरी दी", en: "Cyber cell cleared it", detail: "संतुष्ट होने पर साइबर सेल बैंक को NOC देता है या सिर्फ़ विवादित रकम पर लियन रखने को कहता है। · Once satisfied, the cyber cell gives the bank an NOC or asks it to hold only the disputed amount." },
+  { key: "released", hi: "बाकी खाता चालू हुआ", en: "Rest of the account released", detail: "बैंक से लिखित पुष्टि लें। · Get written confirmation from the bank." },
+];
+
+function callScript(c: CaseData): [string, string][] {
+  const bank = c.bank_name ?? "आपके बैंक";
+  const amt = c.disputed_amount !== null ? `₹${c.disputed_amount.toLocaleString("en-IN")}` : "विवादित रकम";
+  return [
+    [`नमस्ते, मेरा ${bank} में खाता है${c.branch ? `, ${c.branch} ब्रांच` : ""}। मेरे खाते पर रोक लगी है।`, "Hello, I have an account with you. My account has been put on hold."],
+    ["यह रोक किस शिकायत की वजह से है? कृपया NCRP शिकायत या एक्नॉलेजमेंट नंबर बताइए।", "Which complaint is this hold for? Please give me the NCRP complaint or acknowledgement number."],
+    ["किस साइबर सेल या पुलिस थाने ने रोक लगवाई है? जाँच अधिकारी का नाम और नंबर क्या है?", "Which cyber cell or police station asked for it? What is the investigating officer's name and number?"],
+    [`कितनी रकम पर रोक है: पूरे खाते पर, या सिर्फ़ ${amt} पर?`, `How much is on hold: the whole account, or only ${amt}?`],
+    ["मेरी ओर से शिकायत निवारण मॉड्यूल (GRM) पर शिकायत दर्ज कर दीजिए। मैं लिखित आवेदन भी दूँगा/दूँगी।", "Please file a grievance for me on the Grievance Redressal Module. I will also give a written request."],
+  ];
+}
+
 export default function Home() {
   const [screen, setScreen] = useState<Screen>("home");
   const [caseData, setCaseData] = useState<CaseData>(emptyCase());
@@ -79,19 +138,49 @@ export default function Home() {
   const [lang, setLang] = useState<Lang>("en");
   const [tab, setTab] = useState<"bank" | "cell" | "check">("bank");
   const [editing, setEditing] = useState<FieldKey | null>(null);
+  const [progress, setProgress] = useState<Progress>(emptyProgress());
+  const [holdDraft, setHoldDraft] = useState("");
+  const [saved, setSaved] = useState<SavedCase | null>(null);
   const [draft, setDraft] = useState("");
   const [pendingReceipt, setPendingReceipt] = useState<(ReceiptDraft & { spoken: string }) | null>(null);
   const L = useListener();
   const caseRef = useRef(caseData);
   caseRef.current = caseData;
 
-  useEffect(() => setReceipts(loadReceipts()), []);
+  useEffect(() => {
+    setReceipts(loadReceipts());
+    setSaved(loadCase());
+  }, []);
+
+  // Keep the case on this phone once it reaches the check step, so the shopkeeper can come back.
+  useEffect(() => {
+    if (!["readback", "call", "docs", "track"].includes(screen)) return;
+    if (source === "sample") return;
+    const c: SavedCase = { caseData, progress, savedAt: new Date().toISOString() };
+    storeCase(c);
+    setSaved(c);
+  }, [caseData, progress, screen, source]);
+
+  const resumeCase = (to: Screen) => {
+    if (!saved) return;
+    setCaseData(saved.caseData);
+    caseRef.current = saved.caseData;
+    setProgress(saved.progress ?? emptyProgress());
+    setSource(null);
+    go(to);
+  };
+
+  const markStep = (k: keyof Progress, done: boolean) => setProgress((p) => ({ ...p, [k]: done ? todayIso() : null }));
+
+  // Bank-call answers: speak what the bank said, or type it.
+  const onBankCall = (text: string) => handleCaseText(text, "complaint_number", "call");
   const saveReceipts = (list: Receipt[]) => {
     setReceipts(list);
     localStorage.setItem(STORE, JSON.stringify(list));
   };
 
   const go = (s: Screen) => {
+    if (s === "call") setHoldDraft(caseRef.current.hold_amount ? String(caseRef.current.hold_amount) : "");
     stopSpeaking();
     L.cancel();
     setTyped("");
@@ -119,7 +208,7 @@ export default function Home() {
   }, []);
 
   const handleCaseText = useCallback(
-    async (text: string, askedField: FieldKey | null, after: "followups" | "readback") => {
+    async (text: string, askedField: FieldKey | null, after: "followups" | "readback" | "call") => {
       setBusy(true);
       setFlash(null);
       try {
@@ -130,12 +219,16 @@ export default function Home() {
           askedField,
           today: new Date().toISOString(),
         });
-        setSource(source);
+        setSource((prev) => (prev === "sample" ? prev : source));
         const merged = mergeCase(caseRef.current, data as Partial<CaseData>);
         setCaseData(merged);
         caseRef.current = merged;
         if (after === "followups") askNext(merged, askedField ? asked : []);
-        else {
+        else if (after === "call") {
+          setHoldDraft(merged.hold_amount ? merged.hold_amount.toLocaleString("en-IN") : "");
+          setFlash("✓ बैंक की जानकारी जुड़ गई · Added what the bank told you");
+          if (!progress.called) setProgress((p) => ({ ...p, called: todayIso() }));
+        } else {
           setScreen("readback");
           speak(readBack(merged));
         }
@@ -145,10 +238,11 @@ export default function Home() {
         setBusy(false);
       }
     },
-    [askNext, asked]
+    [askNext, asked, progress.called]
   );
 
   const startStory = () => {
+    setProgress(emptyProgress());
     setCaseData(emptyCase());
     caseRef.current = emptyCase();
     setAsked([]);
@@ -173,13 +267,14 @@ export default function Home() {
 
   const onCorrection = (text: string) => {
     if (YES_ONLY.test(text)) {
-      go("docs");
+      go("call");
       return;
     }
     handleCaseText(text, null, "readback");
   };
 
   const runSample = () => {
+    setProgress(emptyProgress());
     const c = sampleCase();
     setCaseData(c);
     caseRef.current = c;
@@ -352,7 +447,7 @@ export default function Home() {
     </aside>
   );
 
-  const stepIndex = screen === "story" ? 0 : screen === "followup" ? 1 : screen === "readback" ? 2 : screen === "docs" ? 3 : -1;
+  const stepIndex = screen === "story" ? 0 : screen === "followup" ? 1 : screen === "readback" ? 2 : screen === "call" ? 3 : screen === "docs" ? 4 : screen === "track" ? 5 : -1;
 
   return (
     <>
@@ -435,6 +530,25 @@ export default function Home() {
               </div>
 
               <div className="hero-side">
+                {saved && (saved.caseData.disputed_amount !== null || saved.caseData.bank_name) && (
+                  <div className="resume-card">
+                    <p className="resume-kicker">आपका केस · Your case</p>
+                    <p className="resume-main">
+                      {saved.caseData.bank_name ?? "बैंक"} · {saved.caseData.disputed_amount !== null ? `₹${saved.caseData.disputed_amount.toLocaleString("en-IN")}` : "—"}
+                    </p>
+                    <p className="resume-sub">
+                      {Object.values(saved.progress ?? {}).filter(Boolean).length} / 6 कदम पूरे · steps done
+                    </p>
+                    <div className="row">
+                      <button className="btn-primary" onClick={() => resumeCase("track")}>
+                        जारी रखें · Continue
+                      </button>
+                      <button className="btn-outline" onClick={() => resumeCase("docs")}>
+                        पत्र देखें · Letters
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className="rights-card">
                   <p className="rights-kicker">आपका अधिकार · Your right</p>
                   <p className="rights-main">पूरा खाता नहीं — सिर्फ़ विवादित रकम रोकी जा सकती है।</p>
@@ -682,9 +796,9 @@ export default function Home() {
               )}
             </div>
             <aside className="panel confirm-panel">
-              <button className="btn-green xl block" onClick={() => go("docs")}>
-                हाँ, सही है — पत्र बनाएँ
-                <small>Yes, correct: make my letters</small>
+              <button className="btn-green xl block" onClick={() => go("call")}>
+                हाँ, सही है · आगे बढ़ें
+                <small>Yes, correct: continue</small>
               </button>
               <button className="link-btn center" onClick={() => speak(readBack(caseData))}>
                 🔊 फिर सुनें · Hear again
@@ -697,10 +811,159 @@ export default function Home() {
           </section>
         )}
 
+        {screen === "call" && (
+          <section className="two-col">
+            <div className="panel">
+              <p className="kicker">चरण 4 · Step 4 (ज़रूरी नहीं · optional)</p>
+              <h2>पहले बैंक को कॉल करें</h2>
+              <p className="sub">
+                बैंक अकेले रोक नहीं हटा सकता, पर वह बता सकता है कि रोक किसने और कितनी रकम पर लगाई है। ये जानकारी आपके पत्रों में जुड़ जाएगी।
+                <br />
+                <span className="en">The bank usually can&apos;t lift a police-ordered hold on its own, but it can tell you who asked for it and how much is held. Those answers go into your letters.</span>
+              </p>
+              <h3 className="script-title">कॉल पर यह पूछें · Ask this on the call</h3>
+              <ol className="script">
+                {callScript(caseData).map(([hi, en], i) => (
+                  <li key={i}>
+                    <span className="hi-line">{hi}</span>
+                    <small>{en}</small>
+                  </li>
+                ))}
+              </ol>
+              <button className="link-btn" onClick={() => speak(callScript(caseData).map(([hi]) => hi).join(" "))}>
+                🔊 स्क्रिप्ट सुनें · Hear the script
+              </button>
+              <p className="tip">
+                कस्टमर केयर नंबर डेबिट कार्ड के पीछे, पासबुक या बैंक ऐप में होता है। ब्रांच जाकर भी पूछ सकते हैं। · The customer care number is on the back of your debit card, in your passbook or bank app. You can also ask at the branch.
+              </p>
+              <p className="warn-box">
+                <b>सावधान:</b> खाता खुलवाने के नाम पर कोई भी “पुलिस”, “अफ़सर” या एजेंट पैसे माँगे, तो वह धोखा है। · Anyone asking you for money to unfreeze your account is a scam.
+              </p>
+            </div>
+            <aside className="panel">
+              <h3 className="panel-title">
+                बैंक ने क्या बताया? <small>What did the bank tell you? Speak it or type it.</small>
+              </h3>
+              {mic(onBankCall, "बोलें: “शिकायत नंबर …, … साइबर सेल, … रुपये पर रोक”")}
+              <div className="call-fields">
+                {CALL_FIELDS.map((f) => (
+                  <label key={f.key} className="call-field">
+                    <span>
+                      {f.hi} <small>{f.en}</small>
+                    </span>
+                    <input
+                      id={`call-${f.key}`}
+                      value={f.key === "hold_amount" ? holdDraft : ((caseData[f.key] as string | null) ?? "")}
+                      inputMode={f.key === "hold_amount" ? "numeric" : undefined}
+                      placeholder={f.placeholder}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (f.key === "hold_amount") {
+                          setHoldDraft(v);
+                          const n = v.trim() ? findAmount(v) ?? (Number(v.replace(/[^\d]/g, "")) || null) : null;
+                          const next = { ...caseRef.current, hold_amount: n };
+                          caseRef.current = next;
+                          setCaseData(next);
+                        } else {
+                          const next = { ...caseRef.current, [f.key]: v || null } as CaseData;
+                          caseRef.current = next;
+                          setCaseData(next);
+                        }
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+              <button
+                className="btn-green xl block"
+                onClick={() => {
+                  if (caseData.complaint_number || caseData.cyber_cell || caseData.hold_amount) markStep("called", true);
+                  go("docs");
+                }}
+              >
+                पत्र बनाएँ
+                <small>Make my letters</small>
+              </button>
+              <button className="link-btn center" onClick={() => go("docs")}>
+                अभी कॉल नहीं किया, आगे बढ़ें · Skip for now
+              </button>
+            </aside>
+          </section>
+        )}
+
+        {screen === "track" && (
+          <section className="two-col">
+            <div className="panel">
+              <p className="kicker">चरण 6 · Step 6</p>
+              <h2>आगे क्या करें</h2>
+              <p className="sub">
+                हर कदम पूरा होने पर टिक करें। आपका केस इसी फ़ोन पर सेव रहता है।
+                <br />
+                <span className="en">Tick each step when it&apos;s done. Your case stays saved on this phone.</span>
+              </p>
+              <ol className="track">
+                {TRACK_STEPS.map((t, i) => {
+                  const done = t.key === "grievanceId" ? !!progress.grievanceId : !!progress[t.key];
+                  return (
+                    <li key={t.key} className={done ? "done" : ""}>
+                      <span className="track-dot">{done ? "✓" : i + 1}</span>
+                      <div className="track-body">
+                        <b>{t.hi}</b>
+                        <small>{t.en}</small>
+                        <p>{t.detail}</p>
+                        {t.key === "grievanceId" ? (
+                          <input
+                            id="grievance-id"
+                            className="track-input"
+                            placeholder="शिकायत ID लिखें · Enter grievance ID"
+                            value={progress.grievanceId ?? ""}
+                            onChange={(e) => setProgress((p) => ({ ...p, grievanceId: e.target.value || null }))}
+                          />
+                        ) : (
+                          <button className={done ? "btn-outline small-btn" : "btn-green small-btn"} onClick={() => markStep(t.key, !done)}>
+                            {done ? `✓ ${fmtDate(progress[t.key], "en")} · पूर्ववत करें` : "हो गया · Mark done"}
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
+            <aside className="panel">
+              <h3 className="panel-title">
+                जवाब नहीं आ रहा? <small>No reply? What people in your situation have done</small>
+              </h3>
+              <ul className="help-list">
+                <li>
+                  <b>बैंक के शिकायत अधिकारी को लिखें</b>
+                  <span>Write to the bank&apos;s grievance officer, with your stamped receiving copy.</span>
+                </li>
+                <li>
+                  <b>मुफ़्त कानूनी मदद लें</b>
+                  <span>Your District Legal Services Authority (DLSA) gives free legal help.</span>
+                </li>
+                <li>
+                  <b>हाईकोर्ट का रास्ता</b>
+                  <span>
+                    In Nov 2025, shopkeepers whose whole accounts were frozen went to the Bombay High Court, which quashed the police freeze letters. A lawyer can tell you if this fits your case.
+                  </span>
+                </li>
+              </ul>
+              <p className="warn-box">
+                <b>सावधान:</b> रोक हटवाने के लिए पैसे माँगने वाला कोई भी व्यक्ति धोखेबाज़ है। · Anyone asking for money to remove the hold is a fraudster.
+              </p>
+              <button className="btn-outline block" onClick={() => go("docs")}>
+                ← पत्र देखें · Back to letters
+              </button>
+            </aside>
+          </section>
+        )}
+
         {screen === "docs" && (
           <section className="docs-layout">
             <aside className="docs-side no-print">
-              <p className="kicker">चरण 4 · Step 4</p>
+              <p className="kicker">चरण 5 · Step 5</p>
               <h2>आपके पत्र तैयार हैं</h2>
               <p className="sub en">Fill in the blanks (account number, mobile) by hand, then print or share.</p>
               {matched.length > 0 && (
@@ -738,6 +1001,9 @@ export default function Home() {
                 <button className="btn-outline block" onClick={shareDoc}>
                   शेयर करें · Share
                 </button>
+                <button className="btn-green block" onClick={() => go("track")}>
+                  आगे क्या करें? · What next
+                </button>
                 <button className="link-btn" onClick={() => go("readback")}>
                   ← जानकारी बदलें · Edit details
                 </button>
@@ -774,7 +1040,9 @@ const STEPS = [
   ["बताइए", "Speak"],
   ["सवाल", "Questions"],
   ["जाँचें", "Check"],
+  ["बैंक कॉल", "Call bank"],
   ["पत्र", "Letters"],
+  ["आगे", "Track"],
 ] as const;
 
 function Stepper({ current }: { current: number }) {

@@ -12,6 +12,8 @@ export type CaseData = {
   balance_stuck: number | null;
   complaint_number: string | null;
   cyber_cell: string | null;
+  officer_contact: string | null; // investigating officer name / phone, from the bank call
+  hold_amount: number | null; // amount the bank says is on hold
   has_bill: boolean | null;
   has_register: boolean | null;
   has_cctv: boolean | null;
@@ -43,6 +45,8 @@ export const emptyCase = (): CaseData => ({
   balance_stuck: null,
   complaint_number: null,
   cyber_cell: null,
+  officer_contact: null,
+  hold_amount: null,
   has_bill: null,
   has_register: null,
   has_cctv: null,
