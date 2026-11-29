@@ -95,27 +95,101 @@ export function findAmount(text: string): number | null {
   return all.find((n) => n < 1900 || n > 2100) ?? null;
 }
 
-function relativeDate(text: string, today: Date): string | null {
+const MONTHS: [RegExp, number][] = [
+  [/jan(uary)?|जनवरी/i, 0], [/feb(ruary)?|फ़रवरी|फरवरी/i, 1], [/mar(ch)?|मार्च/i, 2], [/apr(il)?|अप्रैल/i, 3],
+  [/may|मई/i, 4], [/june?|जून/i, 5], [/july?|जुलाई/i, 6], [/aug(ust)?|अगस्त/i, 7],
+  [/sep(t(ember)?)?|सितंबर|सितम्बर/i, 8], [/oct(ober)?|अक्टूबर|अक्तूबर/i, 9], [/nov(ember)?|नवंबर|नवम्बर/i, 10], [/dec(ember)?|दिसंबर|दिसम्बर/i, 11],
+];
+const MONTH_WORD = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|जनवरी|फ़रवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|सितम्बर|अक्टूबर|अक्तूबर|नवंबर|नवम्बर|दिसंबर|दिसम्बर";
+// "25 नवंबर", "25 nov 2026", "25 तारीख", "25th", "25/11", "25-11-2026"
+const DATE_RE = new RegExp(
+  `(\\d{1,2})\\s*(?:st|nd|rd|th)?\\s*(${MONTH_WORD})(?:\\s*,?\\s*(\\d{4}))?|(\\d{1,2})\\s*(?:tarikh|tareekh|तारीख|तारीख़|ko|को)?\\s*(?:tarikh|tareekh|तारीख|तारीख़)|(\\d{1,2})[/.-](\\d{1,2})(?:[/.-](\\d{2,4}))?`,
+  "i"
+);
+
+const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+/** Finds a payment date in speech. Returns the ISO date and the matched words. */
+export function findDate(text: string, today: Date): { date: string; match: string } | null {
+  const m = text.match(DATE_RE);
+  if (m) {
+    let day: number, month: number, year: number | null = null;
+    if (m[1]) {
+      day = +m[1];
+      month = MONTHS.find(([re]) => re.test(m[2]))?.[1] ?? today.getMonth();
+      year = m[3] ? +m[3] : null;
+    } else if (m[4]) {
+      day = +m[4];
+      month = today.getMonth();
+    } else {
+      day = +m[5];
+      month = +m[6] - 1;
+      year = m[7] ? (m[7].length === 2 ? 2000 + +m[7] : +m[7]) : null;
+    }
+    if (day >= 1 && day <= 31 && month >= 0 && month <= 11) {
+      const d = new Date(year ?? today.getFullYear(), month, day);
+      // A date "in the future" means last month / last year.
+      if (!year && d.getTime() > today.getTime()) {
+        if (m[4]) d.setMonth(d.getMonth() - 1);
+        else d.setFullYear(d.getFullYear() - 1);
+      }
+      return { date: iso(d), match: m[0] };
+    }
+  }
   const d = new Date(today);
   if (/parso|परसों/i.test(text)) d.setDate(d.getDate() - 2);
-  else if (/\bkal\b|कल/i.test(text)) d.setDate(d.getDate() - 1);
-  else if (/\baaj\b|आज/i.test(text)) {
+  else if (/(^|\s)kal(\s|$)|कल/i.test(text)) d.setDate(d.getDate() - 1);
+  else if (/(^|\s)aaj(\s|$)|आज/i.test(text)) {
     /* today */
   } else return null;
-  return d.toISOString().slice(0, 10);
+  return { date: iso(d), match: "" };
 }
 
-export function rulesExtract(text: string, today: Date, askedField?: FieldKey | null): Partial<CaseData> {
+/** Devanagari digits (०-९) to ASCII. */
+export function normalizeDigits(text: string) {
+  return text.replace(/[०-९]/g, (c) => String(c.charCodeAt(0) - 0x0966));
+}
+
+function cleanPart(p: string) {
+  return p.replace(/^[\s,।]+|[\s,।.]+$/g, "").replace(/\s+(hai|है)$/i, "").trim();
+}
+
+/** "मेरा नाम नव्या चौधरी है और दुकान का नाम नव्या फैशन" -> name + shop. */
+export function parseNameShop(text: string): { name: string | null; shop: string | null } {
+  const nameM = text.match(/(?:mera naam|मेरा नाम|my name is|naam|नाम)\s+(.+?)(?:\s+(?:hai|है))?(?=\s*[,।]|\s+(?:aur|और|and)\s|$)/i);
+  const shopM = text.match(/(?:meri dukaan|मेरी दुकान|dukaan|दुकान|shop)(?:\s+(?:ka naam|का नाम|name|is))?(?:\s+(?:hai|है))?\s+(.+?)(?:\s+(?:hai|है))?\s*(?=[,।.]|$)/i);
+  let name = nameM ? cleanPart(nameM[1]) : null;
+  let shop = shopM ? cleanPart(shopM[1]) : null;
+  if (!nameM && !shopM) {
+    const parts = text.split(/,|।| और | aur | and /i).map(cleanPart).filter(Boolean);
+    name = parts[0] ?? null;
+    shop = parts.length > 1 ? parts[1] : null;
+  }
+  return { name: name || null, shop: shop || null };
+}
+
+function findBranch(text: string): string | null {
+  const m = text.match(/([\p{L}\p{M}]+(?:\s+[\p{L}\p{M}]+)?)\s+(?:branch|ब्रांच|शाखा)/iu);
+  if (!m) return null;
+  const words = m[1].split(/\s+/).filter((w) => !/^(ki|ka|की|का|ke|के|meri|मेरी|my|the|wali|वाली)$/i.test(w));
+  return words.join(" ") || null;
+}
+
+export function rulesExtract(rawText: string, today: Date, askedField?: FieldKey | null): Partial<CaseData> {
+  const text = normalizeDigits(rawText);
   const out: Partial<CaseData> = {};
-  const amount = findAmount(text);
+  const dateHit = findDate(text, today);
+  // Don't read "25 नवंबर" as ₹25.
+  const amount = findAmount(dateHit?.match ? text.replace(dateHit.match, " ") : text);
   // A number in an answer to another question (e.g. "cash memo 14") is not the amount.
   if (amount !== null && (!askedField || askedField === "disputed_amount")) out.disputed_amount = amount;
   for (const [re, name] of BANKS) if (re.test(text)) { out.bank_name = name; break; }
   for (const [re, city, state] of CITIES) if (re.test(text)) { out.city = city; out.state = state; break; }
   if (!out.state) for (const [re, state] of STATES) if (re.test(text)) { out.state = state; break; }
   for (const [re, item] of ITEMS) if (re.test(text)) { out.item_sold = item; break; }
-  const date = relativeDate(text, today);
-  if (date) out.payment_date = date;
+  if (dateHit) out.payment_date = dateHit.date;
+  const branch = findBranch(text);
+  if (branch) out.branch = branch;
   if (/\bbill\b|बिल|cash memo|कैश मेमो|रसीद/i.test(text)) out.has_bill = !NO.test(text);
   if (/register|रजिस्टर/i.test(text)) out.has_register = !NO.test(text);
   if (/cctv|सीसीटीवी|camera|कैमरा/i.test(text)) out.has_cctv = !NO.test(text);
@@ -129,12 +203,11 @@ export function rulesExtract(text: string, today: Date, askedField?: FieldKey | 
     } else if (askedField === "item_sold" && !out.item_sold && clean) {
       out.item_sold = clean;
     } else if (askedField === "shopkeeper_name" && clean) {
-      const parts = clean.split(/,| और | aur | and /i).map((p) =>
-        p.replace(/^(mera naam|मेरा नाम|naam|नाम|meri dukaan( ka naam)?|मेरी दुकान( का नाम)?|dukaan( ka naam)?|दुकान( का नाम)?)\s*/i, "")
-          .replace(/\s*(hai|है)\s*$/i, "").trim()
-      ).filter(Boolean);
-      if (parts[0]) out.shopkeeper_name = parts[0];
-      if (parts[1]) out.shop_name = parts[1];
+      const { name, shop } = parseNameShop(clean);
+      if (name) out.shopkeeper_name = name;
+      if (shop) out.shop_name = shop;
+    } else if (askedField === "branch" && !out.branch && clean) {
+      out.branch = clean.replace(/\s*(branch|ब्रांच|शाखा)\s*/gi, " ").replace(/^(meri|मेरी)\s+/i, "").trim() || null;
     } else if (askedField === "bank_name" && !out.bank_name && clean) {
       out.bank_name = clean;
     } else if (askedField === "city" && !out.city && !out.state && clean) {
@@ -148,6 +221,8 @@ export function rulesExtract(text: string, today: Date, askedField?: FieldKey | 
       city: ["city", "state"],
       item_sold: ["item_sold", "payment_date"],
       shopkeeper_name: ["shopkeeper_name", "shop_name"],
+      payment_date: ["payment_date"],
+      branch: ["branch", "bank_name", "city", "state"],
       has_bill: ["has_bill", "has_register", "has_cctv"],
     };
     const keep = related[askedField] ?? [askedField];
@@ -156,7 +231,8 @@ export function rulesExtract(text: string, today: Date, askedField?: FieldKey | 
   return out;
 }
 
-export function rulesReceipt(text: string): ReceiptDraft {
+export function rulesReceipt(rawText: string): ReceiptDraft {
+  const text = normalizeDigits(rawText);
   const amount = findAmount(text);
   const memo = text.match(/(?:memo|मेमो|bill|बिल|rasid|रसीद)\s*(?:no\.?|नंबर|number)?\s*(\d+)/i)?.[1] ?? null;
   let item: string | null = null;

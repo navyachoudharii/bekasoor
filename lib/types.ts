@@ -57,10 +57,12 @@ export const FOLLOWUPS: { key: FieldKey; hi: string; en: string }[] = [
   { key: "bank_name", hi: "आपका खाता किस बैंक में है?", en: "Which bank is your account in?" },
   { key: "city", hi: "आपकी दुकान किस शहर और किस राज्य में है?", en: "Which city and state is your shop in?" },
   { key: "item_sold", hi: "उस पेमेंट के बदले आपने क्या बेचा था?", en: "What did you sell for that payment?" },
+  { key: "payment_date", hi: "वह पेमेंट किस तारीख को आई थी? जैसे “25 नवंबर” या “परसों”।", en: "On what date did that payment come in? For example “25 November” or “day before yesterday”." },
   { key: "shopkeeper_name", hi: "आपका नाम और आपकी दुकान का नाम क्या है?", en: "What is your name and your shop's name?" },
+  { key: "branch", hi: "आपका खाता बैंक की किस ब्रांच में है?", en: "Which branch of the bank is your account in?" },
   { key: "has_bill", hi: "क्या आपके पास उस बिक्री का बिल या रजिस्टर में एंट्री है?", en: "Do you have a bill or register entry for that sale?" },
 ];
-export const MAX_FOLLOWUPS = 4;
+export const MAX_FOLLOWUPS = 6;
 
 export function missingFollowups(c: CaseData) {
   return FOLLOWUPS.filter((q) => {

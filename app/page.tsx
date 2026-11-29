@@ -48,6 +48,23 @@ async function callExtract(payload: ExtractPayload): Promise<{ data: unknown; so
   }
 }
 
+type EditField = { key: FieldKey; hi: string; en: string; kind: "text" | "money" | "date" | "bool"; optional?: boolean; placeholder?: string };
+const EDIT_FIELDS: EditField[] = [
+  { key: "bank_name", hi: "बैंक", en: "Bank", kind: "text", placeholder: "State Bank of India" },
+  { key: "branch", hi: "ब्रांच", en: "Branch", kind: "text", placeholder: "Lajpat Nagar" },
+  { key: "disputed_amount", hi: "विवादित रकम", en: "Disputed amount (₹)", kind: "money", placeholder: "826" },
+  { key: "payment_date", hi: "पेमेंट की तारीख", en: "Payment date", kind: "date" },
+  { key: "item_sold", hi: "क्या बेचा", en: "Item sold", kind: "text", placeholder: "a saree" },
+  { key: "city", hi: "शहर", en: "City", kind: "text", placeholder: "Mumbai" },
+  { key: "state", hi: "राज्य", en: "State", kind: "text", placeholder: "Maharashtra" },
+  { key: "shopkeeper_name", hi: "आपका नाम", en: "Your name", kind: "text" },
+  { key: "shop_name", hi: "दुकान का नाम", en: "Shop name", kind: "text" },
+  { key: "balance_stuck", hi: "कुल रुकी रकम", en: "Total blocked (₹)", kind: "money", placeholder: "140000" },
+  { key: "has_bill", hi: "बिल / रजिस्टर", en: "Bill / register", kind: "bool" },
+  { key: "complaint_number", hi: "शिकायत नंबर", en: "NCRP complaint no.", kind: "text", optional: true },
+  { key: "cyber_cell", hi: "साइबर सेल / थाना", en: "Cyber cell / police station", kind: "text", optional: true },
+];
+
 export default function Home() {
   const [screen, setScreen] = useState<Screen>("home");
   const [caseData, setCaseData] = useState<CaseData>(emptyCase());
@@ -61,6 +78,8 @@ export default function Home() {
   const [flash, setFlash] = useState<string | null>(null);
   const [lang, setLang] = useState<Lang>("en");
   const [tab, setTab] = useState<"bank" | "cell" | "check">("bank");
+  const [editing, setEditing] = useState<FieldKey | null>(null);
+  const [draft, setDraft] = useState("");
   const [pendingReceipt, setPendingReceipt] = useState<(ReceiptDraft & { spoken: string }) | null>(null);
   const L = useListener();
   const caseRef = useRef(caseData);
@@ -272,6 +291,34 @@ export default function Home() {
     } catch {
       /* user cancelled */
     }
+  };
+
+  const fieldValue = (f: EditField): string | null => {
+    const v = caseData[f.key];
+    if (v === null || v === "") return null;
+    if (f.kind === "money") return `₹${(v as number).toLocaleString("en-IN")}`;
+    if (f.kind === "date") return fmtDate(v as string, "en");
+    if (f.kind === "bool") return v ? "हाँ · Yes" : "नहीं · No";
+    return String(v);
+  };
+
+  const startEdit = (f: EditField) => {
+    const v = caseData[f.key];
+    setEditing(f.key);
+    setDraft(v === null ? "" : f.kind === "bool" ? (v ? "yes" : "no") : String(v));
+  };
+
+  const saveEdit = (f: EditField) => {
+    const t = draft.trim();
+    let value: string | number | boolean | null = t || null;
+    if (f.kind === "money") {
+      const n = Number(t.replace(/[^\d.]/g, ""));
+      value = t && Number.isFinite(n) && n > 0 ? n : null;
+    } else if (f.kind === "bool") value = t === "yes" ? true : t === "no" ? false : null;
+    const next = { ...caseRef.current, [f.key]: value } as CaseData;
+    caseRef.current = next;
+    setCaseData(next);
+    setEditing(null);
   };
 
   const money = (n: number | null) => (n !== null ? `₹${n.toLocaleString("en-IN")}` : null);
@@ -562,15 +609,66 @@ export default function Home() {
               <p className="kicker">चरण 3 · Step 3</p>
               <h2>क्या यह जानकारी सही है?</h2>
               <p className="sub en">Is this correct? We&apos;ve read it out loud as well.</p>
+              <p className="edit-hint">कोई जानकारी गलत या खाली है? उस पर टैप करके बदलें। · Tap any field to fill or fix it.</p>
               <dl className="fact-grid">
-                {facts.map((f) => (
-                  <div key={f.en} className={f.value ? "" : "missing"}>
-                    <dt>
-                      {f.hi} <small>{f.en}</small>
-                    </dt>
-                    <dd>{f.value ?? "—"}</dd>
-                  </div>
-                ))}
+                {EDIT_FIELDS.map((f) => {
+                  const value = fieldValue(f);
+                  if (editing === f.key) {
+                    return (
+                      <div key={f.key} className="editing">
+                        <dt>
+                          {f.hi} <small>{f.en}</small>
+                        </dt>
+                        <form
+                          className="edit-row"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            saveEdit(f);
+                          }}
+                        >
+                          {f.kind === "bool" ? (
+                            <select value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus aria-label={f.en}>
+                              <option value="">—</option>
+                              <option value="yes">हाँ · Yes</option>
+                              <option value="no">नहीं · No</option>
+                            </select>
+                          ) : (
+                            <input
+                              autoFocus
+                              aria-label={f.en}
+                              type={f.kind === "date" ? "date" : "text"}
+                              inputMode={f.kind === "money" ? "numeric" : undefined}
+                              value={draft}
+                              placeholder={f.placeholder}
+                              onChange={(e) => setDraft(e.target.value)}
+                            />
+                          )}
+                          <button type="submit" className="save">
+                            ✓
+                          </button>
+                          <button type="button" className="cancel" onClick={() => setEditing(null)} aria-label="रद्द करें · Cancel">
+                            ✕
+                          </button>
+                        </form>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={f.key} className={`${value ? "" : "missing"} ${f.optional ? "optional" : ""}`}>
+                      <button className="cell-btn" onClick={() => startEdit(f)}>
+                        <dt>
+                          {f.hi} <small>{f.en}</small>
+                        </dt>
+                        <dd>
+                          {value ?? (f.optional ? "अगर पता हो · if known" : "भरें · Add")}
+                          <span className="pen" aria-hidden>
+                            ✎
+                          </span>
+                        </dd>
+                      </button>
+                    </div>
+                  );
+                })}
               </dl>
               {story && (
                 <details className="story">
