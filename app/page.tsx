@@ -13,7 +13,7 @@ import {
 } from "@/lib/types";
 import { bankRequest, checklist, cyberCellLetter, matchingReceipts, readBack, fmtDate, type Lang } from "@/lib/letters";
 import { SAMPLE_STORY, sampleCase, sampleReceipt } from "@/lib/sample";
-import { rulesExtract, rulesReceipt } from "@/lib/rules";
+import { rulesExtract, rulesReceipt, findAmount } from "@/lib/rules";
 
 type Screen = "home" | "rasid" | "story" | "followup" | "readback" | "docs";
 const STORE = "bekasoor.receipts.v1";
@@ -312,8 +312,7 @@ export default function Home() {
     const t = draft.trim();
     let value: string | number | boolean | null = t || null;
     if (f.kind === "money") {
-      const n = Number(t.replace(/[^\d.]/g, ""));
-      value = t && Number.isFinite(n) && n > 0 ? n : null;
+      value = t ? findAmount(t) ?? (Number(t.replace(/[^\d.]/g, "")) || null) : null;
     } else if (f.kind === "bool") value = t === "yes" ? true : t === "no" ? false : null;
     const next = { ...caseRef.current, [f.key]: value } as CaseData;
     caseRef.current = next;

@@ -87,12 +87,96 @@ function toNumber(s: string) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-/** Picks the amount near a rupee word, else the first number that isn't a year. */
+// ---------- Money: digits, lakh/crore/hazaar, and Hindi number words ----------
+const NUM_WORDS: Record<string, number> = {
+  "एक": 1, "दो": 2, "तीन": 3, "चार": 4, "पाँच": 5, "पांच": 5, "छह": 6, "छः": 6, "सात": 7, "आठ": 8, "नौ": 9, "दस": 10,
+  "ग्यारह": 11, "बारह": 12, "पंद्रह": 15, "बीस": 20, "पच्चीस": 25, "तीस": 30, "चालीस": 40, "पचास": 50,
+  "साठ": 60, "सत्तर": 70, "अस्सी": 80, "नब्बे": 90, "डेढ़": 1.5, "डेढ": 1.5, "ढाई": 2.5, "सवा": 1.25,
+  ek: 1, do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, panch: 5, chhe: 6, saat: 7, aath: 8, nau: 9, das: 10,
+  bees: 20, tees: 30, chalis: 40, pachas: 50, saath: 60, sattar: 70, assi: 80, nabbe: 90, dedh: 1.5, dhai: 2.5, sawa: 1.25,
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+};
+const MULT: [RegExp, number][] = [
+  [/^(crore|crores|cr|करोड़|करोड)$/i, 1e7],
+  [/^(lakh|lakhs|lac|lacs|लाख)$/i, 1e5],
+  [/^(hazaar|hazar|hajar|हज़ार|हजार|thousand|k)$/i, 1e3],
+  [/^(sau|सौ|hundred)$/i, 100],
+];
+const RUPEE = /^(₹|rs\.?|inr|rupaye|rupaiye|rupees|rupee|rupay|रुपए|रुपये|रुपया|रू\.?)$/i;
+
+type Amount = { value: number; start: number; end: number; rupee: boolean };
+
+/** Every money amount in the text, e.g. "826 रुपये", "1 लाख 40 हज़ार", "डेढ़ लाख", "₹1,40,000". */
+export function findAmounts(raw: string): Amount[] {
+  const text = normalizeDigits(raw).replace(/₹\s*/g, "₹ ");
+  const tokens = [...text.matchAll(/[^\s,।.!?]+(?:[.,]\d+)*/g)].map((m) => ({ t: m[0], i: m.index ?? 0 }));
+  const out: Amount[] = [];
+  let k = 0;
+  while (k < tokens.length) {
+    let total = 0, cur = 0, used = false, start = -1, end = -1, rupee = false, hadMult = false, sawDigit = false;
+    let j = k;
+    if (RUPEE.test(tokens[j]?.t ?? "")) { rupee = true; j++; }
+    for (; j < tokens.length; j++) {
+      const tok = tokens[j].t;
+      const digits = tok.replace(/,/g, "");
+      const asNum = /^\d+(\.\d+)?$/.test(digits) ? Number(digits) : NUM_WORDS[tok.toLowerCase()];
+      const mult = MULT.find(([re]) => re.test(tok))?.[1];
+      if (asNum !== undefined && !Number.isNaN(asNum)) {
+        if (used && cur && !hadMult) break; // "826 900" = two numbers
+        cur += asNum; used = true; hadMult = false;
+        if (/\d/.test(digits)) sawDigit = true;
+      } else if (mult && used) {
+        if (mult === 100) cur = (cur || 1) * 100;
+        else { total += (cur || 1) * mult; cur = 0; }
+        hadMult = true;
+      } else if (RUPEE.test(tok) && used) {
+        rupee = true; j++; end = tokens[j - 1].i + tok.length; break;
+      } else break;
+      if (start < 0) start = tokens[j].i;
+      end = tokens[j].i + tok.length;
+    }
+    const value = Math.round(total + cur);
+    // A number said as a word ("एक कस्टमर") is only money with लाख/हज़ार/रुपये beside it.
+    const isMoney = sawDigit || total > 0 || rupee;
+    if (used && value > 0 && isMoney) {
+      out.push({ value, start: start < 0 ? tokens[k].i : start, end, rupee: rupee || hadMult });
+      k = Math.max(j, k + 1);
+    } else k++;
+  }
+  return out;
+}
+
+const BLOCKED_CUE = /(ब्लॉक|फँसे|फंसे|फँसा|फंसा|रुके|रुका|रुकी|blocked|stuck|fase|phase|ruke|balance|बैलेंस|खाते में (करीब|लगभग)?|kul|कुल|total)/i;
+
+const PAYMENT_CUE = /(पेमेंट|payment|दिए|दिये|आए|आये|आई|bheje|भेजे|upi|यूपीआई|customer|कस्टमर|ग्राहक|ki thi|की थी)/i;
+
+/** Splits amounts into the disputed payment and the total blocked balance. */
+export function pickAmounts(text: string): { disputed: number | null; blocked: number | null } {
+  const all = findAmounts(text).filter((a) => a.rupee || a.value < 1900 || a.value > 2100);
+  if (!all.length) return { disputed: null, blocked: null };
+  // Which amount is the blocked balance? The one closest to a "stuck/blocked" word,
+  // unless a "payment" word is even closer to it.
+  const dist = (a: Amount, re: RegExp) => {
+    let best = Infinity;
+    for (const m of text.matchAll(new RegExp(re.source, "gi"))) {
+      const i = m.index ?? 0, j = i + m[0].length;
+      best = Math.min(best, j <= a.start ? a.start - j : i >= a.end ? i - a.end : 0);
+    }
+    return best;
+  };
+  const scored = all.map((a) => ({ a, b: dist(a, BLOCKED_CUE), p: dist(a, PAYMENT_CUE) }));
+  const blockedHit = scored.filter((x) => x.b < 40 && x.b < x.p).sort((x, y) => x.b - y.b)[0]?.a;
+  if (all.length === 1) return blockedHit ? { disputed: null, blocked: all[0].value } : { disputed: all[0].value, blocked: null };
+  const rest = all.filter((a) => a !== blockedHit);
+  if (blockedHit) return { disputed: (rest.find((a) => a.rupee) ?? rest[0]).value, blocked: blockedHit.value };
+  const sorted = [...all].sort((a, b) => a.value - b.value);
+  return { disputed: sorted[0].value, blocked: sorted[sorted.length - 1].value };
+}
+
+/** The disputed payment amount (kept for callers that want one number). */
 export function findAmount(text: string): number | null {
-  const near = text.match(/(?:₹|rs\.?|inr)\s*([\d,]+)|([\d,]+)\s*(?:rupaye|rupaiye|rupees|rupay|rs|रुपए|रुपये|रुपया|रू)/i);
-  if (near) return toNumber(near[1] ?? near[2]);
-  const all = [...text.matchAll(/\d[\d,]*/g)].map((m) => toNumber(m[0])).filter((n): n is number => n !== null);
-  return all.find((n) => n < 1900 || n > 2100) ?? null;
+  const all = findAmounts(text).filter((a) => a.rupee || a.value < 1900 || a.value > 2100);
+  return (all.find((a) => a.rupee) ?? all[0])?.value ?? null;
 }
 
 const MONTHS: [RegExp, number][] = [
@@ -103,7 +187,7 @@ const MONTHS: [RegExp, number][] = [
 const MONTH_WORD = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|जनवरी|फ़रवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|सितम्बर|अक्टूबर|अक्तूबर|नवंबर|नवम्बर|दिसंबर|दिसम्बर";
 // "25 नवंबर", "25 nov 2026", "25 तारीख", "25th", "25/11", "25-11-2026"
 const DATE_RE = new RegExp(
-  `(\\d{1,2})\\s*(?:st|nd|rd|th)?\\s*(${MONTH_WORD})(?:\\s*,?\\s*(\\d{4}))?|(\\d{1,2})\\s*(?:tarikh|tareekh|तारीख|तारीख़|ko|को)?\\s*(?:tarikh|tareekh|तारीख|तारीख़)|(\\d{1,2})[/.-](\\d{1,2})(?:[/.-](\\d{2,4}))?`,
+  `(\\d{1,2})\\s*(?:st|nd|rd|th)?\\s*(${MONTH_WORD})(?:\\s*,?\\s*(\\d{4}))?|(\\d{1,2})\\s*(?:tarikh|tareekh|तारीख|तारीख़|ko|को)?\\s*(?:tarikh|tareekh|तारीख|तारीख़)|(\\d{1,2})[/-](\\d{1,2})(?:[/-](\\d{2,4}))?`,
   "i"
 );
 
@@ -180,9 +264,13 @@ export function rulesExtract(rawText: string, today: Date, askedField?: FieldKey
   const out: Partial<CaseData> = {};
   const dateHit = findDate(text, today);
   // Don't read "25 नवंबर" as ₹25.
-  const amount = findAmount(dateHit?.match ? text.replace(dateHit.match, " ") : text);
+  const { disputed: amount, blocked } = pickAmounts(dateHit?.match ? text.replace(dateHit.match, " ") : text);
   // A number in an answer to another question (e.g. "cash memo 14") is not the amount.
   if (amount !== null && (!askedField || askedField === "disputed_amount")) out.disputed_amount = amount;
+  if (blocked !== null && (!askedField || askedField === "balance_stuck")) out.balance_stuck = blocked;
+  if (askedField === "balance_stuck" && blocked === null && amount !== null) out.balance_stuck = amount;
+  // Answering "how much was the payment?" with one number: that's the disputed amount.
+  if (askedField === "disputed_amount" && amount === null && blocked !== null) out.disputed_amount = blocked;
   for (const [re, name] of BANKS) if (re.test(text)) { out.bank_name = name; break; }
   for (const [re, city, state] of CITIES) if (re.test(text)) { out.city = city; out.state = state; break; }
   if (!out.state) for (const [re, state] of STATES) if (re.test(text)) { out.state = state; break; }
